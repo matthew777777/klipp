@@ -32,6 +32,7 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -40,7 +41,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -89,6 +89,9 @@ data class ProjectCard(
 /** What the projects page needs from the app. */
 interface ProjectsBackend {
     val revision: Int
+    /** Where the screen reads the backend (list, backup info, versions) off the main thread. Tests read in place: on a
+     *  busy CI runner a hop to the shared IO pool sometimes never came back within a minute, and the test waited in vain. */
+    val io: kotlinx.coroutines.CoroutineDispatcher get() = Dispatchers.IO
     fun list(): List<ProjectCard>
     fun open(id: String)
     fun create(spec: NewProjectSpec)
@@ -195,6 +198,8 @@ val SEQ_SAMPLE_RATES = listOf(44_100, 48_000, 96_000)
 fun fpsLabel(f: Double): String = "%.3f".format(f).trimEnd('0').trimEnd(',', '.')
 
 private fun durLabel(sec: Double): String {
+    // (a project under a second showed "0:00")
+    if (sec > 0.0 && sec < 1.0) return "%.1f s".format(sec)
     val s = sec.toInt()
     return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
 }
@@ -227,14 +232,16 @@ fun ProjectsScreen(backend: ProjectsBackend, onSettings: (() -> Unit)? = null, o
     val haptics = rememberHaptics()
     // the project list is read from disk – on the IO thread, not in composition (the previous list shows until the new one is ready)
     val projects by produceState(emptyList<ProjectCard>(), backend, backend.revision) {
-        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { backend.list() }
+        value = kotlinx.coroutines.withContext(backend.io) { backend.list() }
     }
     var creating by remember { mutableStateOf(false) }
+    // a low window (a phone on its side): New project is a button in the header – floating at the bottom it lay over Continue
+    val low = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 560
     var menuFor by remember { mutableStateOf<ProjectCard?>(null) }
     var renaming by remember { mutableStateOf<ProjectCard?>(null) }
     var deleting by remember { mutableStateOf<ProjectCard?>(null) }
     var versionsOf by remember { mutableStateOf<ProjectCard?>(null) }
-    // Klipp Lab: several projects selected, to delete them at once (the open one can't be: it is left out)
+    // several projects selected, to delete them at once (the open one can't be: it is left out)
     var selecting by remember { mutableStateOf(false) }
     var picked by remember { mutableStateOf(emptySet<String>()) }
     var deletingMany by remember { mutableStateOf(false) }
@@ -278,25 +285,26 @@ fun ProjectsScreen(backend: ProjectsBackend, onSettings: (() -> Unit)? = null, o
     androidx.activity.compose.BackHandler(selecting) { endSelect() }
     // (the empty pointer input keeps touches on the page's bare parts from reaching the editor under it)
     Box(Modifier.fillMaxSize().background(K.Bg).pointerInput(Unit) {}.testTag("projects")) {
-        Column(Modifier.fillMaxSize().safeArea17u()) {
+        Column(Modifier.fillMaxSize().safeArea()) {
             Row(
                 Modifier.fillMaxWidth().height(64.dp).padding(start = 20.dp, end = 8.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 val q = query
                 if (selecting) {
-                    HeaderButton(Ic.Close, stringResource(R.string.projects17u_cancel), Color.Transparent, Modifier.testTag("selectClose")) { endSelect() }
-                    Text(stringResource(R.string.projects17u_selected, picked.size), color = K.OnSurface, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 1, modifier = Modifier.weight(1f))
-                    PillButton(stringResource(R.string.projects17u_all), { picked = shown.map { it.id }.toSet() }, filled = false)
+                    HeaderButton(Ic.Close, stringResource(R.string.projectsscreen_cancel), Color.Transparent, Modifier.testTag("selectClose")) { endSelect() }
+                    Text(stringResource(R.string.projectsscreen_selected, picked.size), color = K.OnSurface, fontSize = 22.sp, lineHeight = 28.sp, fontFamily = Type.Heavy, maxLines = 1, modifier = Modifier.weight(1f))
+                    PillButton(stringResource(R.string.projectsscreen_all), { picked = shown.map { it.id }.toSet() }, filled = false)
                     PillButton(stringResource(R.string.projectsscreen_delete), { if (picked.isNotEmpty()) deletingMany = true }, filled = true, enabled = picked.isNotEmpty(),
                         modifier = Modifier.testTag("deleteSelected"))
                 } else if (q != null) {
                     SearchField(q, { query = it }, Modifier.weight(1f))
                     HeaderButton(Ic.Close, stringResource(R.string.projectsscreen_search_close), Color.Transparent, Modifier.testTag("searchClose")) { query = null }
                 } else {
-                    Text("Klipp", color = K.OnSurface, fontSize = 34.sp, lineHeight = 40.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.weight(1f))
-                    HeaderButton(Ic.Check, stringResource(R.string.projects17u_select), Color.Transparent, Modifier.testTag("selectProjects")) { haptics.tick(); selecting = true }
+                    Text("Klipp", color = K.OnSurface, fontSize = 45.sp, lineHeight = 52.sp, fontFamily = Type.Heavy, maxLines = 1, modifier = Modifier.weight(1f))
+                    HeaderButton(Ic.Check, stringResource(R.string.projectsscreen_select), Color.Transparent, Modifier.testTag("selectProjects")) { haptics.tick(); selecting = true }
                     HeaderButton(Ic.Search, stringResource(R.string.projectsscreen_search), Color.Transparent, Modifier.testTag("searchProjects")) { query = "" }
+                    if (low) HeaderButton(Ic.Plus, stringResource(R.string.projectsscreen_new_project), Color.Transparent, Modifier.testTag("newProject")) { haptics.confirm(); creating = true }
                     if (onSettings != null) HeaderButton(Ic.Gear, stringResource(R.string.app_app_settings), K.SurfaceHigh, Modifier.testTag("appSettings")) { onSettings() }
                 }
             }
@@ -315,7 +323,7 @@ fun ProjectsScreen(backend: ProjectsBackend, onSettings: (() -> Unit)? = null, o
                 if (query == null && !selecting) {
                     hero?.let { h ->
                         item(key = "hero", span = { GridItemSpan(maxLineSpan) }) {
-                            val b by produceState<BackupInfo?>(null, h.id, backend.revision) { value = withContext(Dispatchers.IO) { backend.backupInfo(h.id) } }
+                            val b by produceState<BackupInfo?>(null, h.id, backend.revision) { value = withContext(backend.io) { backend.backupInfo(h.id) } }
                             HeroCard(h, b, onOpen = { open(h) }, onMenu = { haptics.heavy(); menuFor = h })
                         }
                     }
@@ -335,7 +343,7 @@ fun ProjectsScreen(backend: ProjectsBackend, onSettings: (() -> Unit)? = null, o
                 }
             }
         }
-        if (!selecting) NewProjectButton(Modifier.align(Alignment.BottomEnd).windowInsetsPadding(WindowInsets.safeDrawing).padding(end = 16.dp, bottom = 28.dp)) {
+        if (!selecting && !low) NewProjectButton(Modifier.align(Alignment.BottomEnd).windowInsetsPadding(WindowInsets.safeDrawing).padding(end = 16.dp, bottom = 28.dp)) {
             haptics.confirm(); creating = true
         }
     }
@@ -352,6 +360,8 @@ fun ProjectsScreen(backend: ProjectsBackend, onSettings: (() -> Unit)? = null, o
                     MenuRow(stringResource(R.string.projectsscreen_open)) { menuFor = null; backend.open(p.id); onClose() }
                     MenuRow(stringResource(R.string.projectsscreen_rename)) { menuFor = null; renaming = p }
                     MenuRow(stringResource(R.string.projectsscreen_duplicate)) { menuFor = null; backend.duplicate(p.id) }
+                    // start selecting with this project, to delete several (near the top: the menu is taller than the screen)
+                    if (!p.current) MenuRow(stringResource(R.string.projectsscreen_select_several)) { menuFor = null; selecting = true; picked = setOf(p.id) }
                     // keeping the project safe: a file of its own (with or without the media) and the versions kept in the app
                     fun export(withMedia: Boolean) {
                         menuFor = null
@@ -360,7 +370,7 @@ fun ProjectsScreen(backend: ProjectsBackend, onSettings: (() -> Unit)? = null, o
                     }
                     // backups: a new file in the chosen folder each time
                     val folder = remember(backend.revision) { backend.backupFolder() }
-                    val info by produceState<BackupInfo?>(null, p.id, backend.revision) { value = withContext(Dispatchers.IO) { backend.backupInfo(p.id) } }
+                    val info by produceState<BackupInfo?>(null, p.id, backend.revision) { value = withContext(backend.io) { backend.backupInfo(p.id) } }
                     if (folder != null) {
                         ExportChoice(stringResource(R.string.projectsscreen_backup_now), stringResource(R.string.projectsscreen_backup_now_hint, folder), "backupNow") {
                             menuFor = null; haptics.confirm(); backend.backup(p.id, p.name)
@@ -392,7 +402,7 @@ fun ProjectsScreen(backend: ProjectsBackend, onSettings: (() -> Unit)? = null, o
         )
     }
     versionsOf?.let { p ->
-        val list by produceState<List<Pair<Long, Int>>?>(null, p.id) { value = withContext(Dispatchers.IO) { backend.versions(p.id) } }
+        val list by produceState<List<Pair<Long, Int>>?>(null, p.id) { value = withContext(backend.io) { backend.versions(p.id) } }
         AlertDialog(
             onDismissRequest = { versionsOf = null },
             title = { Text(stringResource(R.string.projectsscreen_versions_title, p.name)) },
@@ -439,7 +449,7 @@ fun ProjectsScreen(backend: ProjectsBackend, onSettings: (() -> Unit)? = null, o
         val n = picked.size
         AlertDialog(
             onDismissRequest = { deletingMany = false },
-            title = { Text(pluralStringResource(R.plurals.projects17u_delete_title, n, n)) },
+            title = { Text(pluralStringResource(R.plurals.projectsscreen_delete_many_title, n, n)) },
             text = { Text(stringResource(R.string.projectsscreen_delete_text)) },
             confirmButton = { FlatTextButton(onClick = {
                 deletingMany = false
@@ -519,7 +529,7 @@ private fun SearchField(value: String, onChange: (String) -> Unit, modifier: Mod
     LaunchedEffect(Unit) { runCatching { requester.requestFocus() } }
     BasicTextField(
         value, onChange, singleLine = true,
-        textStyle = TextStyle(color = K.OnSurface, fontSize = 16.sp),
+        textStyle = TextStyle(color = K.OnSurface, fontSize = 16.sp, fontFamily = Type.Plain),
         cursorBrush = SolidColor(K.Primary),
         modifier = modifier.focusRequester(requester).testTag("searchField"),
         decorationBox = { inner ->
@@ -567,7 +577,9 @@ private fun ProjectPicture(p: ProjectCard, corner: Int, modifier: Modifier, onOp
 @Composable
 private fun HeroCard(p: ProjectCard, backup: BackupInfo?, onOpen: () -> Unit, onMenu: () -> Unit) {
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(K.Surface).padding(8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        ProjectPicture(p, 20, Modifier.fillMaxWidth().height(180.dp), onOpen, onMenu) {
+        // a low window (a phone on its side): a lower picture, so Continue isn't under New project at the bottom
+        val low = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 560
+        ProjectPicture(p, 20, Modifier.fillMaxWidth().height(if (low) 110.dp else 180.dp), onOpen, onMenu) {
             Text(
                 stringResource(R.string.projectsscreen_last_opened), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.align(Alignment.TopStart).padding(10.dp).clip(RoundedCornerShape(12.dp)).background(Scrim).padding(horizontal = 10.dp, vertical = 4.dp),
@@ -575,11 +587,11 @@ private fun HeroCard(p: ProjectCard, backup: BackupInfo?, onOpen: () -> Unit, on
         }
         Row(Modifier.padding(start = 12.dp, end = 4.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Column(Modifier.weight(1f)) {
-                Text(p.name, color = K.OnSurface, fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(p.name, color = K.OnSurface, fontSize = 22.sp, lineHeight = 28.sp, fontFamily = Type.Heavy, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 // the facts shrink a little on a narrow phone before they are cut
                 BasicText(
                     factsLabel(p), color = { K.OnSurfaceVar }, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    style = TextStyle(fontSize = 13.sp, lineHeight = 18.sp),
+                    style = TextStyle(fontSize = 13.sp, lineHeight = 18.sp, fontFamily = Type.Plain),
                     autoSize = TextAutoSize.StepBased(minFontSize = 11.sp, maxFontSize = 13.sp, stepSize = 0.5.sp),
                 )
                 // the backups, in a word (shown once known; "changed" and "never" stand out a little)
@@ -628,7 +640,7 @@ private fun AllProjectsRow(count: Int, onImport: () -> Unit) {
                 append(all)
                 withStyle(SpanStyle(color = K.OnSurfaceVar, fontWeight = FontWeight.Medium)) { append(" · $count") }
             },
-            color = K.OnSurface, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, modifier = Modifier.weight(1f),
+            color = K.OnSurface, fontSize = 22.sp, lineHeight = 28.sp, fontFamily = Type.Heavy, maxLines = 1, modifier = Modifier.weight(1f),
         )
         Row(
             Modifier.height(44.dp).clip(RoundedCornerShape(14.dp)).clickable(role = Role.Button, onClick = onImport)
@@ -646,7 +658,7 @@ private fun ProjectTile(p: ProjectCard, onOpen: () -> Unit, onMenu: () -> Unit, 
     Column(Modifier.padding(bottom = 10.dp)) {
         val pic = Modifier.fillMaxWidth().aspectRatio(1.83f).then(if (picked == true) Modifier.border(3.dp, K.Primary, RoundedCornerShape(16.dp)) else Modifier)
         ProjectPicture(p, 16, pic, onOpen, onMenu) {
-            // Klipp Lab: selected for deleting
+            // selected for deleting
             if (picked == true) Box(
                 Modifier.align(Alignment.Center).size(32.dp).clip(CircleShape).background(K.Primary),
                 contentAlignment = Alignment.Center,
@@ -767,7 +779,7 @@ fun NewProjectDialog(onDismiss: () -> Unit, onCreate: (NewProjectSpec) -> Unit) 
             MessageHost(inline = true)
         } },
         confirmButton = {
-            FlatTextButton(
+            AccentButton(
                 onClick = {
                     val f = if (size != null) shownFps ?: 25.0 else fps
                     onCreate(NewProjectSpec(name, size?.first, size?.second, f, sr, mono, export))
@@ -836,7 +848,7 @@ fun SampleRatePicker(selected: Int, onPick: (Int) -> Unit) {
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun PresetRow(label: String, hint: String, on: Boolean, onClick: () -> Unit) {
-    val bg by animateColorAsState(if (on) K.PrimaryContainer else Color.Transparent, label = "pr")
+    val bg by animateColorAsState(if (on) K.Primary else Color.Transparent, label = "pr")
     Row(
         Modifier.fillMaxWidth().padding(vertical = 2.dp).clip(RoundedCornerShape(14.dp)).background(bg)
             .combinedClickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 8.dp)
@@ -844,10 +856,10 @@ fun PresetRow(label: String, hint: String, on: Boolean, onClick: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(label, color = if (on) K.PrimarySoft else K.OnSurface, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-            Text(hint, color = K.OnSurfaceVar, fontSize = 11.sp)
+            Text(label, color = if (on) K.OnPrimary else K.OnSurface, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            Text(hint, color = if (on) K.OnPrimary.copy(alpha = 0.8f) else K.OnSurfaceVar, fontSize = 11.sp)
         }
-        if (on) Icon(Ic.Check, null, tint = K.PrimarySoft, modifier = Modifier.size(18.dp))
+        if (on) Icon(Ic.Check, null, tint = K.OnPrimary, modifier = Modifier.size(18.dp))
     }
 }
 
@@ -861,7 +873,7 @@ fun ProjectSettingsDialog(
     extra: @Composable () -> Unit = {},
     /** Klipp Lab: the largest picture among the clips (their files' size): the cinema formats are cut from it. */
     source: Pair<Int, Int>? = null,
-    onApply: (name: String, w: Int, h: Int, fps: Double, sampleRate: Int, fill: Boolean) -> Unit,
+    onApply: (name: String, w: Int, h: Int, fps: Double, sampleRate: Int, fill: Boolean?) -> Unit,
 ) {
     var n by remember { mutableStateOf(name) }
     // Klipp Lab: the cinema formats cut from the clips' own picture (e.g. the whole sensor of a MotionCam open gate), else
@@ -869,7 +881,8 @@ fun ProjectSettingsDialog(
     val cinema = remember(source) { source?.let { cinemaPresets(it.first, it.second, fromSource = true) } ?: cinemaPresets(width, height) }
     var preset by remember { mutableStateOf((PRESETS + cinema).firstOrNull { it.w == width && it.h == height }) }
     // Klipp Lab: a new shape - the clips fill the frame (cropped, as a cinema crop) or fit inside it (bars)
-    var fill by remember { mutableStateOf(true) }
+    // (null = leave the clips as they are: the default while the shape stays the same)
+    var fillSet by remember { mutableStateOf<Boolean?>(null) }
     var w by remember { mutableStateOf(width.toString()) }
     var h by remember { mutableStateOf(height.toString()) }
     var f by remember { mutableStateOf<Double?>(FRAME_RATES.minByOrNull { kotlin.math.abs(it - fps) }) }
@@ -886,13 +899,14 @@ fun ProjectSettingsDialog(
                     TextInput(stringResource(R.string.projectsscreen_width), w, Modifier.weight(1f), stacked = true, number = true) { w = it.filter(Char::isDigit).take(5); preset = null }
                     TextInput(stringResource(R.string.projectsscreen_height), h, Modifier.weight(1f), stacked = true, number = true) { h = it.filter(Char::isDigit).take(5); preset = null }
                 }
-                // Klipp Lab: only when the shape changes
+                // Klipp Lab: always offered - on a new shape (fill by default), or to make the clips fill / fit this one again
                 val nw = w.toIntOrNull() ?: width; val nh = h.toIntOrNull() ?: height
-                if (nw > 0 && nh > 0 && kotlin.math.abs(nw.toDouble() / nh - width.toDouble() / height) > 0.01) {
-                    Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SpringChip("Fill the frame (crop)", fill, { fill = true }, Modifier.testTag("fmtFill"))
-                        SpringChip("Fit inside (bars)", !fill, { fill = false }, Modifier.testTag("fmtFit"))
-                    }
+                val reshaped = nw > 0 && nh > 0 && kotlin.math.abs(nw.toDouble() / nh - width.toDouble() / height) > 0.01
+                val fill = fillSet ?: if (reshaped) true else null
+                Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!reshaped) SpringChip("Clips as they are", fill == null, { fillSet = null }, Modifier.testTag("fmtKeep"))
+                    SpringChip("Fill the frame (crop)", fill == true, { fillSet = true }, Modifier.testTag("fmtFill"))
+                    SpringChip("Fit inside (bars)", fill == false, { fillSet = false }, Modifier.testTag("fmtFit"))
                 }
                 FpsPicker(f, auto = false) { f = it }
                 SampleRatePicker(sr) { sr = it }
@@ -909,7 +923,8 @@ fun ProjectSettingsDialog(
             FlatTextButton(onClick = {
                 val ww = (w.toIntOrNull() ?: width).coerceIn(16, 8192) / 2 * 2
                 val hh = (h.toIntOrNull() ?: height).coerceIn(16, 8192) / 2 * 2
-                onApply(n.ifBlank { name }, ww, hh, f ?: fps, sr, fill)
+                val reshaped = kotlin.math.abs(ww.toDouble() / hh - width.toDouble() / height) > 0.01
+                onApply(n.ifBlank { name }, ww, hh, f ?: fps, sr, fillSet ?: if (reshaped) true else null)
             }, modifier = Modifier.testTag("applySettings")) { Text(stringResource(R.string.projectsscreen_save)) }
         },
         dismissButton = { FlatTextButton(onClick = onDismiss) { Text(stringResource(R.string.projectsscreen_cancel)) } },

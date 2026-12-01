@@ -3,17 +3,19 @@ package se.gendut.klipp
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -23,6 +25,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -60,6 +64,8 @@ fun ExportOptions(
     hlgWhyNot: String? = null,
     /** Klipp Lab: offer "SDR grades in HLG" (some graded clip doesn't end in OpenDRT). */
     sdrHlgChoice: Boolean = false,
+    /** What HLG makes of the grades (see hlgSdrNote): some or all clips go in as SDR. */
+    hlgSdrNote: String? = null,
     onChange: (ExportSettings) -> Unit,
 ) {
     // the same plan the export itself follows: what is made, what is refused, what to know
@@ -70,10 +76,47 @@ fun ExportOptions(
     val auto = stringResource(R.string.exportui_auto)
     val projects = stringResource(R.string.exportui_project_setting)
 
-    // presets in plain words on top of the tabs: each sets codec, bit depth, bitrate and audio; any other choice = custom
+    // simple mode: the preset, the resolution and HDR (HLG) when it can be made – the same settings the tabs write;
+    // what advanced mode set beyond them is kept and said
+    if (LocalSimple.current) {
+        val preset = se.gendut.klipp.engine.ExportPreset.of(s, seqW, seqH, projectFps, caps)
+        val q = SimpleQuality.of(s, preset)
+        if (q == null) Note(stringResource(R.string.simple_export_custom))
+        ExportIssues(plan, onChange)
+        for (k in SimpleQuality.entries) {
+            val x = k.apply(s, seqW, seqH, projectFps, caps)
+            val px = planOf(x)
+            val (w2, h2) = x.outputSize(seqW, seqH)
+            val size = if (seconds > 0) " · ≈ " + sizeLabel(px.effective.estimateMb(seqW, seqH, projectFps, seconds)) else ""
+            QualityCard(stringResource(k.label), stringResource(k.hint, minOf(w2, h2).let { if (it >= 2160) "4K" else if (it == 1080) "Full HD" else "${it}p" }) + size,
+                q == k, k == SimpleQuality.GOOD, px.ok, "exp:quality:${k.name}") { onChange(x) }
+        }
+        if (hlgReady && se.gendut.klipp.engine.EncoderCaps.hdrSupported) Row(
+            Modifier.fillMaxWidth().clickable { onChange(if (plan.hlg) s.copy(hdr = false, hlg = false) else s.copy(hdr = false, hlg = true, codec = MimeTypes.VIDEO_H265)) }
+                .padding(horizontal = 16.dp, vertical = 10.dp).testTag("exp:simpleHlg"),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(stringResource(R.string.simple_export_hlg), color = K.OnSurface, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Text(stringResource(R.string.simple_export_hlg_hint), color = K.OnSurfaceVar, fontSize = 12.sp)
+            }
+            androidx.compose.material3.Switch(plan.hlg, { on -> onChange(if (on) s.copy(hdr = false, hlg = true, codec = MimeTypes.VIDEO_H265) else s.copy(hdr = false, hlg = false)) },
+                colors = androidx.compose.material3.SwitchDefaults.colors(checkedThumbColor = K.OnPrimary, checkedTrackColor = K.Primary))
+        }
+        if (plan.hdr) Note(stringResource(R.string.simple_export_keep_hdr))
+        if (plan.hlg && hlgSdrNote != null) Note(hlgSdrNote)
+        return
+    }
+    // presets in plain words on top of the tabs: each sets codec, bit depth, bitrate and audio; any other choice = custom.
+    // The two 8-bit ones make SDR: HLG is 10-bit HEVC, so a saved HLG choice made "Best compatibility" an HEVC HLG file
+    // (applied with HLG off; HLG on is custom, not a file that plays everywhere)
+    fun eightBit(p: se.gendut.klipp.engine.ExportPreset) =
+        p == se.gendut.klipp.engine.ExportPreset.COMPATIBLE || p == se.gendut.klipp.engine.ExportPreset.SMALLER
+    fun applied(p: se.gendut.klipp.engine.ExportPreset) = p.apply(s, seqW, seqH, projectFps, caps).let { if (eightBit(p)) it.copy(hlg = false) else it }
     val preset = se.gendut.klipp.engine.ExportPreset.of(s, seqW, seqH, projectFps, caps)
+        .let { if (it != se.gendut.klipp.engine.ExportPreset.CUSTOM && eightBit(it) && plan.hlg) se.gendut.klipp.engine.ExportPreset.CUSTOM else it }
     DropField(stringResource(R.string.exportui_preset), se.gendut.klipp.engine.ExportPreset.entries.map { p ->
-        val x = p.apply(s, seqW, seqH, projectFps, caps)
+        val x = applied(p)
         val px = planOf(x)
         val what = when (p) {
             se.gendut.klipp.engine.ExportPreset.COMPATIBLE -> stringResource(R.string.exportpreset_compatible_hint)
@@ -89,17 +132,9 @@ fun ExportOptions(
             se.gendut.klipp.engine.ExportPreset.QUALITY -> R.string.exportpreset_quality
             se.gendut.klipp.engine.ExportPreset.CUSTOM -> R.string.exportpreset_custom
         }), what + size, enabled = p != se.gendut.klipp.engine.ExportPreset.CUSTOM || preset == p, key = p.name)
-    }, preset, "exp:preset") { p -> onChange(p.apply(s, seqW, seqH, projectFps, caps)) }
+    }, preset, "exp:preset") { p -> onChange(applied(p)) }
 
-    var tab by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(0) }
-    ConnectedToggleGroup(
-        listOf(stringResource(R.string.exportui_tab_video), stringResource(R.string.exportui_tab_quality), stringResource(R.string.exportui_color), stringResource(R.string.exportui_audio)),
-        tab, { tab = it }, Modifier.padding(vertical = 6.dp).fillMaxWidth(), tag = { "expTab:$it" },
-    )
-    ExportIssues(plan, onChange)
-    when (tab) {
-        0 -> {
-    DropField(stringResource(R.string.exportui_resolution), HEIGHTS.map { h ->
+    @Composable fun resolution() = DropField(stringResource(R.string.exportui_resolution), HEIGHTS.map { h ->
         val (w2, h2) = s.copy(height = h).outputSize(seqW, seqH)
         // only a size no encoder can make is closed (one the chosen codec can't make is made in another)
         val p2 = planOf(s.copy(height = h))
@@ -110,6 +145,17 @@ fun ExportOptions(
             else "${w2}×$h2",
             enabled = p2.ok || h == s.height, key = "h$h")
     }, s.height, "exp:res") { onChange(s.copy(height = it)) }
+
+
+    var tab by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(0) }
+    ConnectedToggleGroup(
+        listOf(stringResource(R.string.exportui_tab_video), stringResource(R.string.exportui_tab_quality), stringResource(R.string.exportui_color), stringResource(R.string.exportui_audio)),
+        tab, { tab = it }, Modifier.padding(vertical = 6.dp).fillMaxWidth(), tag = { "expTab:$it" },
+    )
+    ExportIssues(plan, onChange)
+    when (tab) {
+        0 -> {
+    resolution()
 
     // higher than the project isn't possible (frames aren't invented); same as the project = "Project"
     val fpsOpts = listOf(Opt(0.0, projects, stringResource(R.string.exportui_fps_value, fpsLabel(projectFps)), key = "fps0")) +
@@ -215,6 +261,7 @@ fun ExportOptions(
         }
         Note("Clips whose grade ends in a LUT (log → Rec.709) or another SDR look go into the HLG / Dolby Vision file converted after BT.2408: SDR white at 203 cd/m² (75 % HLG). The file is HDR and mixes with OpenDRT clips, but those clips keep SDR highlights – for real HDR highlights, end the grade in OpenDRT.")
     }
+    if (plan.hlg && hlgSdrNote != null) Note(hlgSdrNote)
 
         }
         else -> {
@@ -256,8 +303,14 @@ fun ExportDialog(
     hlgWhyNot: String? = null,
     /** Klipp Lab: HLG can be made when SDR grades are converted too (ExportSettings.sdrHlg). */
     hlgSdrOk: Boolean = false,
-    onDismiss: () -> Unit, onExport: (ExportSettings, String) -> Unit,
+    /** What HLG makes of the grades (see hlgSdrNote): some or all clips go in as SDR. */
+    hlgSdrNote: String? = null,
+    onDismiss: () -> Unit,
+    /** Simple mode's *Save and share*: the same export, then the phone's share sheet for the file (null: not offered). */
+    onShare: ((ExportSettings, String) -> Unit)? = null,
+    onExport: (ExportSettings, String) -> Unit,
 ) {
+    val simple = LocalSimple.current
     var s by remember { mutableStateOf(initial) }
     var name by remember { mutableStateOf(defaultName) }
     val hlgNow = hlgReady || (s.sdrHlg && hlgSdrOk)
@@ -272,12 +325,16 @@ fun ExportDialog(
     val mb = plan.effective.copy(bitrateMbps = realMbps.toFloat()).estimateMb(seqW, seqH, projectFps, seconds)
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.exportui_title)) },
+        title = { Text(stringResource(if (simple) R.string.simple_save_video else R.string.exportui_title)) },
         text = { androidx.compose.foundation.layout.Column {
-            Column(Modifier.testTag("exportDialog")) {
+            // a low window (a phone on its side): everything scrolls together – the options' own 420 dp scroll area got
+            // squeezed to a line between the title, the summary and the buttons, so nothing could be chosen
+            val low = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 560
+            Column(Modifier.testTag("exportDialog").then(if (low) Modifier.verticalScroll(rememberScrollState()) else Modifier)) {
                 // the same height on every tab, so the dialog stays where it is when the tab changes; the summary is always in view
                 Column(Modifier.weight(1f, fill = false).height(420.dp).verticalScroll(rememberScrollState())) {
                     TextInput(stringResource(R.string.exportui_file_name), name) { name = it.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(80) }
+                    ExportPlaceRow()
                     // Klipp Lab: the file's date (galleries sort by it) - the first clip's recording date, so the export sits
                     // beside that footage, or the export's own, so it comes first
                     // (a short label beside two short chips: "Date: export time" was cut to "Date:" on a phone)
@@ -288,7 +345,7 @@ fun ExportDialog(
                         ConnectedToggleGroup(listOf("First clip", "Export time"), if (s.exportDate) 1 else 0, { s = s.copy(exportDate = it == 1) },
                             Modifier.weight(1f), height = 40.dp, tag = { if (it == 0) "exp:dateOrig" else "exp:dateNow" })
                     }
-                    ExportOptions(s, seqW, seqH, projectFps, hdrPossible, hdrBlocked, anyTenBit, caps, seconds, hlgNow, if (hlgNow) null else hlgWhyNot, sdrHlgChoice = !hlgReady && hlgSdrOk) { s = it }
+                    ExportOptions(s, seqW, seqH, projectFps, hdrPossible, hdrBlocked, anyTenBit, caps, seconds, hlgNow, if (hlgNow) null else hlgWhyNot, sdrHlgChoice = !hlgReady && hlgSdrOk, hlgSdrNote = hlgSdrNote) { s = it }
                 }
                 Text(
                     "${ow}×$oh · ${stringResource(R.string.exportui_fps_value, fpsLabel(plan.fps))} · ${codecName(plan.effective.codec)}" +
@@ -297,17 +354,29 @@ fun ExportDialog(
                     color = K.OnSurface, fontSize = 13.sp, fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp).testTag("exp:summary"),
                 )
+                // (in the scrolling column on a low window, so they can always be reached)
+                // simple mode: the mockup's two big buttons – to the gallery, or saved and then shared
+                if (simple) Column(Modifier.fillMaxWidth().padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BigButton(stringResource(R.string.simple_export_gallery), { if (plan.ok) onExport(s, name.ifBlank { defaultName }) }, color = K.Primary, textColor = K.OnPrimary,
+                        modifier = Modifier.fillMaxWidth().testTag("exp:go"), enabled = plan.ok)
+                    if (onShare != null) BigButton(stringResource(R.string.simple_export_share), { if (plan.ok) onShare(s, name.ifBlank { defaultName }) },
+                        modifier = Modifier.fillMaxWidth().testTag("exp:share"), enabled = plan.ok)
+                    Text(stringResource(R.string.simple_export_keep_editing), color = K.OnSurfaceVar, fontSize = 12.sp,
+                        modifier = Modifier.align(Alignment.CenterHorizontally))
+                }
             }
             // a message (an action refused, an error) shows in the dialog, not behind it
             MessageHost(inline = true)
         } },
         // a plan that can't be made can't be started (the reason is shown above the options)
         confirmButton = {
-            FlatTextButton(onClick = { if (plan.ok) onExport(s, name.ifBlank { defaultName }) }, enabled = plan.ok, modifier = Modifier.testTag("exp:go")) {
+            // (simple mode: the save buttons are in the dialog; Cancel alone here)
+            if (simple) FlatTextButton(onClick = onDismiss) { Text(stringResource(R.string.exportui_cancel)) }
+            else AccentButton(onClick = { if (plan.ok) onExport(s, name.ifBlank { defaultName }) }, enabled = plan.ok, modifier = Modifier.testTag("exp:go")) {
                 Text(stringResource(R.string.exportui_go))
             }
         },
-        dismissButton = { FlatTextButton(onClick = onDismiss) { Text(stringResource(R.string.exportui_cancel)) } },
+        dismissButton = if (simple) null else ({ FlatTextButton(onClick = onDismiss) { Text(stringResource(R.string.exportui_cancel)) } }),
         containerColor = K.SurfaceHigh,
     )
 }
@@ -382,12 +451,88 @@ private fun Choice(label: String, on: Boolean, enabled: Boolean, tag: String, on
     val haptics = rememberHaptics()
     Text(
         label,
-        color = when { on -> K.PrimarySoft; !enabled -> K.Outline; else -> K.OnSurface },
+        color = when { on -> K.OnPrimary; !enabled -> K.Outline; else -> K.OnSurface },
         fontSize = 13.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium,
         modifier = Modifier.clip(RoundedCornerShape(if (on) 20.dp else 10.dp))
-            .background(if (on) K.PrimaryContainer else K.SurfaceHighest)
+            .background(if (on) K.Primary else K.SurfaceHighest)
             .clickable(enabled = enabled) { haptics.tick(); onClick() }
             .padding(horizontal = 14.dp, vertical = 10.dp)
+            .semantics { selected = on }
             .testTag(tag),
     )
+}
+
+/**
+ * Simple mode's two qualities (the mockup's Save sheet), each an export preset at a size: *Good* – the compatible
+ * preset at Full HD, a file of a size to share; *Best* – the quality preset at 4K (or the project's own size when it is
+ * smaller: nothing is blown up).
+ */
+enum class SimpleQuality(val label: Int, val hint: Int) {
+    GOOD(R.string.simple_export_good, R.string.simple_export_good_hint),
+    BEST(R.string.simple_export_best, R.string.simple_export_best_hint);
+
+    fun apply(s: ExportSettings, seqW: Int, seqH: Int, fps: Double, caps: se.gendut.klipp.engine.EncoderInfo): ExportSettings = when (this) {
+        // (the size first: a preset's bitrate is for the size it is made at)
+        // (a project smaller than Full HD: its own size – nothing is blown up)
+        GOOD -> se.gendut.klipp.engine.ExportPreset.COMPATIBLE.apply(s.copy(height = if (minOf(seqW, seqH) > 1080) 1080 else 0), seqW, seqH, fps, caps)
+        BEST -> se.gendut.klipp.engine.ExportPreset.QUALITY.apply(s.copy(height = if (minOf(seqW, seqH) >= 2160) 2160 else 0), seqW, seqH, fps, caps)
+    }
+
+    companion object {
+        /** The quality [s] is (null: neither – a preset or size set in advanced mode). */
+        fun of(s: ExportSettings, preset: se.gendut.klipp.engine.ExportPreset): SimpleQuality? = when {
+            preset == se.gendut.klipp.engine.ExportPreset.COMPATIBLE && (s.height == 1080 || s.height == 0) -> GOOD
+            preset == se.gendut.klipp.engine.ExportPreset.QUALITY && (s.height == 2160 || s.height == 0) -> BEST
+            else -> null
+        }
+    }
+}
+
+/** A quality as a card with a radio: its name, what it makes, and Recommended on Good. */
+@Composable
+private fun QualityCard(label: String, hint: String, on: Boolean, recommended: Boolean, enabled: Boolean, tag: String, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp).clip(RoundedCornerShape(16.dp)).background(K.SurfaceHighest)
+            .border(2.dp, if (on) K.Primary else androidx.compose.ui.graphics.Color.Transparent, RoundedCornerShape(16.dp))
+            .selectable(on, enabled = enabled, role = androidx.compose.ui.semantics.Role.RadioButton, onClick = onClick)
+            .padding(14.dp).testTag(tag),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        androidx.compose.material3.RadioButton(on, null, enabled = enabled,
+            colors = androidx.compose.material3.RadioButtonDefaults.colors(selectedColor = K.Primary))
+        Column(Modifier.weight(1f).padding(start = 10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(label, color = K.OnSurface, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                if (recommended) Text(stringResource(R.string.simple_export_recommended), color = K.OnPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(start = 8.dp).clip(RoundedCornerShape(6.dp)).background(K.Primary).padding(horizontal = 6.dp, vertical = 2.dp))
+            }
+            Text(hint, color = K.OnSurfaceVar, fontSize = 12.sp)
+        }
+    }
+}
+
+/** Where the file is saved: Movies/Klipp or a folder chosen with the phone's folder picker (kept for every project). */
+@Composable
+private fun ExportPlaceRow() {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val tree = se.gendut.klipp.engine.ExportPlace.tree.also { se.gendut.klipp.engine.ExportPlace.load(ctx) }
+    val failed = stringResource(R.string.exportui_place_failed)
+    val toaster = LocalToaster.current
+    val pick = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) runCatching { se.gendut.klipp.engine.ExportPlace.choose(ctx, uri) }.onFailure { toaster?.show(failed) }
+    }
+    val label = remember(tree) { se.gendut.klipp.engine.ExportPlace.label(ctx, tree) }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).testTag("exp:place")) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(stringResource(R.string.exportui_place), color = K.OnSurfaceVar, fontSize = 12.sp)
+                Text(label, color = K.OnSurface, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 2,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.testTag("exp:placeName"))
+            }
+            FlatTextButton(onClick = { runCatching { pick.launch(tree) } }, modifier = Modifier.testTag("exp:placeChange")) { Text(stringResource(R.string.exportui_place_change)) }
+        }
+        if (tree != null) FlatTextButton(onClick = { se.gendut.klipp.engine.ExportPlace.choose(ctx, null) }, modifier = Modifier.testTag("exp:placeReset")) {
+            Text(stringResource(R.string.exportui_place_reset), fontSize = 13.sp)
+        }
+    }
 }

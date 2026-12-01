@@ -39,7 +39,7 @@ internal object Placeholder17u {
     private fun make0(ctx: Context, src: Uri, name: String, draft: Boolean): Uri? {
         val lib = RawLib.of(ctx, src)
         if (lib === Craw17u) return null
-        val thumb = (if (lib === DngSeq17u) DngSeq17u.thumb(ctx, src) else Mcraw.thumb(ctx, src)) ?: return null
+        val thumb = (if (lib === DngSeq17u) DngSeq17u.thumb(ctx, src) else if (lib === Rraw17u) Rraw17u.thumb(ctx, src) else Mcraw.thumb(ctx, src)) ?: return null
         if (thumb.seconds <= 0 || thumb.width <= 0 || thumb.height <= 0) return null
         val s = lib.openSource(ctx, src) ?: return null
         val (rate, channels) = try { JSONObject(lib.info(s.h)).let { it.optInt("audioRate") to it.optInt("audioChannels") } } finally { s.close() }

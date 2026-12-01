@@ -18,6 +18,7 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -249,12 +250,14 @@ object McpBridge {
             gesture(listOf(x to y, x to y), 60, 0, false)
             texts("tapped ($x, $y)")
         },
-        Tool("drag", "A finger from (x1, y1) to (x2, y2) over duration_ms, held hold_ms before lifting. shot_while_held=true returns a " +
+        Tool("drag", "A finger from (x1, y1) to (x2, y2) over duration_ms (and on through then's points), held hold_ms before lifting. shot_while_held=true returns a " +
             "screenshot taken while the finger is still down (e.g. a magnifier). press_ms: rest before moving (a long press).",
             JSONObject().put("x1", prop("number", "")).put("y1", prop("number", "")).put("x2", prop("number", "")).put("y2", prop("number", ""))
                 .put("from_node", prop("string", "start on this element instead of (x1, y1)"))
                 .put("duration_ms", prop("number", "default 400")).put("press_ms", prop("number", "default 0"))
-                .put("hold_ms", prop("number", "default 0")).put("shot_while_held", prop("boolean", "")).put("scale", prop("number", "screenshot scale")),
+                .put("hold_ms", prop("number", "default 0")).put("shot_while_held", prop("boolean", "")).put("scale", prop("number", "screenshot scale"))
+                .put("then", prop("array", "more points [[x, y], …] the finger goes on to after (x2, y2), each over then_ms (before it lifts)"))
+                .put("then_ms", prop("number", "default 200")),
             listOf("x2", "y2")) { a ->
             val (x1, y1) = point(a, "x1", "y1", "from_node")
             val x2 = a.getDouble("x2").toFloat(); val y2 = a.getDouble("y2").toFloat()
@@ -265,6 +268,16 @@ object McpBridge {
             val press = a.optLong("press_ms", 0)
             if (press > 0) repeat((press / 16).toInt()) { path += x1 to y1 }
             for (i in 1..steps) path += (x1 + (x2 - x1) * i / steps) to (y1 + (y2 - y1) * i / steps)
+            // (and on: e.g. a swipe down and back up before the finger lifts)
+            a.optJSONArray("then")?.let { pts ->
+                val legSteps = (a.optLong("then_ms", 200).coerceIn(16, 10_000) / 16).toInt().coerceAtLeast(1)
+                for (k in 0 until pts.length()) {
+                    val pt = pts.getJSONArray(k)
+                    val (fx, fy) = path.last()
+                    val tx = pt.getDouble(0).toFloat(); val ty = pt.getDouble(1).toFloat()
+                    for (i in 1..legSteps) path += (fx + (tx - fx) * i / legSteps) to (fy + (ty - fy) * i / legSteps)
+                }
+            }
             val shot = gesture(path, 16, a.optLong("hold_ms", 0), a.optBoolean("shot_while_held"), a.optDouble("scale", 0.5))
             JSONArray().put(text("dragged ($x1, $y1) → ($x2, $y2)")).also { if (shot != null) it.put(shot) }
         },
@@ -294,10 +307,14 @@ object McpBridge {
             texts("selected $id")
         },
         Tool("projects", "Projects: op=list (id, name, modified, current), op=open (id; the current one is saved first), " +
-                "op=new (name, width, height, fps: an empty project with one sequence, opened). For test runs that work in a " +
-                "project of their own and reopen the user's afterwards.",
-            JSONObject().put("op", prop("string", "list | open | new")).put("id", prop("string", "project id (open)"))
-                .put("name", prop("string", "new")).put("width", prop("number", "new")).put("height", prop("number", "new")).put("fps", prop("number", "new")),
+                "op=new (name, width, height, fps: an empty project with one sequence, opened), op=export_package (id, path, " +
+                "media: as Projects → Export, to a file path), op=import_package (path; cancel_ms: cancel the import that long " +
+                "after it starts), op=files (the app's project files and unpacked media folders, to see what an import left). " +
+                "For test runs that work in a project of their own and reopen the user's afterwards.",
+            JSONObject().put("op", prop("string", "list | open | new | export_package | import_package | files")).put("id", prop("string", "project id (open, export_package)"))
+                .put("name", prop("string", "new")).put("width", prop("number", "new")).put("height", prop("number", "new")).put("fps", prop("number", "new"))
+                .put("path", prop("string", "export_package, import_package")).put("media", prop("boolean", "export_package"))
+                .put("cancel_ms", prop("number", "import_package")),
             listOf("op")) { a ->
             val c = ctl()
             when (a.getString("op")) {
@@ -313,7 +330,31 @@ object McpBridge {
                     runBlocking { c.newProject(a.optString("name"), a.optInt("width", 1920), a.optInt("height", 1080), a.optDouble("fps", 25.0)).join() }
                     texts(JSONObject().put("current", c.currentId).toString())
                 }
-                else -> error("op is list, open or new")
+                "export_package" -> {
+                    val f = java.io.File(a.getString("path"))
+                    runBlocking { c.exportProject(a.getString("id"), a.optBoolean("media", true), android.net.Uri.fromFile(f)).join() }
+                    texts(JSONObject().put("path", f.path).put("exists", f.exists()).put("size", f.length()).toString())
+                }
+                "import_package" -> {
+                    val before = c.listProjects().map { it.id }.toSet()
+                    val cancel = a.optLong("cancel_ms", 0L)
+                    val t0 = System.currentTimeMillis()
+                    val cancelled = runBlocking {
+                        val job = c.importProject(android.net.Uri.fromFile(java.io.File(a.getString("path"))))
+                        if (cancel > 0) { kotlinx.coroutines.delay(cancel); val was = job.isActive; job.cancel(); job.join(); was } else { job.join(); false }
+                    }
+                    val added = c.listProjects().filter { it.id !in before }.map { JSONObject().put("id", it.id).put("name", it.name) }
+                    texts(JSONObject().put("ms", System.currentTimeMillis() - t0).put("cancelled", cancelled).put("added", JSONArray(added)).toString())
+                }
+                "files" -> {
+                    val fd = (activity ?: error("no activity")).filesDir
+                    texts(JSONObject()
+                        .put("projekt", JSONArray(java.io.File(fd, "projekt").list().orEmpty().sorted()))
+                        .put("media", JSONArray(java.io.File(fd, "media").listFiles().orEmpty().sortedBy { it.name }.map { d ->
+                            JSONObject().put("dir", d.name).put("files", d.list()?.size ?: 0).put("bytes", d.walkTopDown().filter { it.isFile }.sumOf { it.length() }) }))
+                        .put("free", fd.usableSpace).toString())
+                }
+                else -> error("op is list, open, new, export_package, import_package or files")
             }
         },
         Tool("grade", "A clip's grade: op=get (the grade as JSON, with its node cache's status), op=set (grade: JSON as get " +
@@ -350,12 +391,29 @@ object McpBridge {
             }
         },
         Tool("logs", "The app's recent event trail (the same as in crash reports).") { texts(CrashReport.trail().joinToString("\n")) },
-        Tool("import_files", "Import files by path (e.g. the app's external files dir) through the app's own import, as the picker does.",
+        Tool("threads", "The app's threads and where each one is (stack traces), for a hang: name = part of the thread's name to show only those.",
+            JSONObject().put("name", prop("string", "part of a thread name (optional)"))) { a ->
+            val want = a.optString("name")
+            texts(Thread.getAllStackTraces().entries.filter { want.isEmpty() || it.key.name.contains(want, true) }.sortedBy { it.key.name }
+                .joinToString("\n\n") { (t, st) -> "${t.name} (${t.state})\n" + st.take(40).joinToString("\n") { "  at $it" } })
+        },
+        Tool("import_files", "Import files by path (e.g. the app's external files dir) through the app's own import, as the picker does " +
+                "(a MotionCam .mcraw is developed first, as from the MotionCam picker: its placeholder at once, the develop in its place).",
             JSONObject().put("paths", JSONObject().put("type", "array").put("items", prop("string", "absolute path")))) { a ->
             val arr = a.getJSONArray("paths")
             val uris = (0 until arr.length()).map { android.net.Uri.fromFile(java.io.File(arr.getString(it))) }
-            ctl().import(uris)
-            texts("importing ${uris.size} files")
+            val c = ctl()
+            if (uris.any { it.path.orEmpty().endsWith(".mcraw", ignoreCase = true) }) {
+                val ctx = activity ?: error("no activity")
+                @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
+                kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.Main) {
+                    importMcraw17u(ctx, uris, onEach = { c.import(it, keepOrder = true) }) { msg -> CrashReport.note("bridge import: $msg") }
+                }
+                texts("importing ${uris.size} files (MotionCam developed first; see mcraw_log.txt)")
+            } else {
+                c.import(uris)
+                texts("importing ${uris.size} files")
+            }
         },
         Tool("render_diag", "Pre-render diagnostics: op=live deletes the renders (of every project) and holds rendering (the timeline plays live), op=resume lets it render again; op=hold holds rendering and keeps the renders; op=status: what is being made (pre-render progress, proxies and node caches in progress); op=rebuild makes the player build its composition again (nothing deleted); op=chunks lists the timeline's chunks (a, b, ready); op=copy copies the chunk and joined files that exist to the app's external files/diag; op=render renders a..b into files/diag/<name>.mp4 without the cache (mode chunk: as a chunk, from the proxies; export: export settings from the originals; grades: overrides for this render only).",
             JSONObject().put("op", prop("string", "live | resume | hold | rebuild | status | chunks | copy | render")).put("a", prop("number", "s")).put("b", prop("number", "s"))
@@ -404,7 +462,7 @@ object McpBridge {
                         finally { if (count) se.gendut.klipp.engine.PassTimes.enabled = was }
                     val ms = android.os.SystemClock.elapsedRealtime() - t0
                     val passes = if (count) " passes ${se.gendut.klipp.engine.PassTimes.counts().toSortedMap()}" else ""
-                    texts(r.fold({ "rendered ${out.path} (${out.length()} bytes) in $ms ms$passes" }, { "failed: ${it.message}" }))
+                    texts(r.fold({ "rendered ${out.path} (${out.length()} bytes) in $ms ms$passes" }, { "failed: ${it.message}" + generateSequence(it.cause) { c -> c.cause }.take(6).joinToString("") { c -> "\n  caused by ${c.javaClass.name}: ${c.message}\n    at " + c.stackTrace.take(6).joinToString("\n    at ") } }))
                 }
                 else -> error("op is live, resume, chunks, copy or render")
             }

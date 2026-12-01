@@ -50,7 +50,6 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
@@ -125,10 +124,14 @@ object Thumbs {
     suspend fun load(context: Context, uri0: Uri, atSec: Double = 1.0): ImageBitmap? {
         // the proxy when there is one (1080p, dense keyframes) – much cheaper than the 4K original
         val uri = se.gendut.klipp.engine.Proxies.videoUri(uri0)
-        val key = "$uri0@${"%.1f".format(java.util.Locale.ROOT, atSec)}"
+        // (a picture is the same at every time: one entry)
+        val picture = se.gendut.klipp.engine.Stills.isStillFile(uri0)
+        val key = if (picture) "$uri0@still" else "$uri0@${"%.1f".format(java.util.Locale.ROOT, atSec)}"
         synchronized(cache) { cache[key] }?.let { return it }
         val img = withContext(worker) {
             synchronized(cache) { cache[key] }?.let { return@withContext it }
+            // a picture: the picture itself, small (the retriever reads only videos)
+            if (picture || se.gendut.klipp.engine.Stills.isImage(context, uri0)) return@withContext se.gendut.klipp.engine.Stills.thumbnail(context, uri0, 240)?.asImageBitmap()
             runCatching {
                 val r = retrievers.getOrPut(uri) {
                     // if setDataSource fails the retriever is released right away (otherwise it leaks)
@@ -156,6 +159,8 @@ fun Thumb(uri: Uri?, modifier: Modifier) {
 }
 
 fun durText(sec: Double): String {
+    // (a clip under a second showed "0:00")
+    if (sec > 0.0 && sec < 1.0) return "%.1f s".format(sec)
     val s = sec.toInt()
     return "%d:%02d".format(s / 60, s % 60)
 }
@@ -185,6 +190,12 @@ fun Modifier.redrawOnResize(playback: ProgramPlayback, state: EditorState): Modi
         kotlinx.coroutines.delay(150)
         if (!state.playing) playback.redraw()
         kotlinx.coroutines.delay(350)
+        if (!state.playing) playback.redraw()
+        // a paused pick under way (a project just opened, its frame being chosen): the frame it ends with can still be
+        // drawn for the old size – once it is done, a frame is drawn again (on the vivo the picture stayed a narrow strip
+        // of the old monitor's shape after a portrait project, until the playhead moved)
+        kotlinx.coroutines.withTimeoutOrNull(4000) { snapshotFlow { playback.picking }.first { !it } }
+        kotlinx.coroutines.delay(250)
         if (!state.playing) playback.redraw()
     }
     return this.then(Modifier.onSizeChanged { size = it })
@@ -343,12 +354,12 @@ fun ProgramMonitor(
                             val here = run {
                                 val t = state.playhead.toDouble()
                                 val q = controller.snapshot.playable().sequence
-                                val layers = q?.video?.take(3)?.filter { it.enabled }?.mapNotNull { tr -> tr.clips.firstOrNull { it.text == null && t >= it.start && t < it.end }?.let { tr.name to it } }.orEmpty()
+                                val layers = q?.video?.filter { it.enabled }?.mapNotNull { tr -> tr.clips.firstOrNull { it.text == null && t >= it.start && t < it.end }?.let { tr.name to it } }.orEmpty()
                                 val rendered = playback.renderedRanges.any { t >= it.start && t < it.endInclusive }
                                 "at the playhead: " + (if (rendered) "pre-rendered file" else "live, ${layers.size} video layer(s)") +
                                     layers.joinToString("") { (n, c) -> controller.uriOf(c.item)?.let { u -> "\n  $n: " + if (se.gendut.klipp.engine.Proxies.videoUri(u) != u) "proxy" else "original" } ?: "" } + "\n"
                             }
-                            text = playback.diagnostics() + here + clipInfo + se.gendut.klipp.engine.Proxies.describe() + SyncStats.describe()
+                            text = playback.diagnostics() + here + clipInfo + se.gendut.klipp.engine.Proxies.describe() + se.gendut.klipp.engine.ProRes.describe() + SyncStats.describe()
                             kotlinx.coroutines.delay(250)
                         }
                     }
@@ -374,21 +385,33 @@ fun ProgramMonitor(
 @Composable
 fun BigButton(label: String, onClick: () -> Unit, color: Color = K.SurfaceHighest, textColor: Color = K.OnSurface, modifier: Modifier = Modifier, enabled: Boolean = true) {
     val src = remember { MutableInteractionSource() }
+    // (an accent button that can't be pressed yet is not filled with the accent: the accent's quiet tone, as before)
+    val quiet = !enabled && color == K.Primary
     Box(
         modifier.pressPop(src, 0.9f)
-            .height(52.dp).clip(RoundedCornerShape(26.dp)).background(color)
+            .height(52.dp).clip(RoundedCornerShape(26.dp)).background(if (quiet) K.PrimaryContainer else color)
             .clickable(enabled = enabled, interactionSource = src, indication = null, role = androidx.compose.ui.semantics.Role.Button) {
                 onClick()
             }
             .padding(horizontal = 24.dp),
         contentAlignment = Alignment.Center
-    ) { Text(label, color = if (enabled) textColor else textColor.copy(alpha = 0.45f), fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1) }
+    ) { Text(label, color = if (enabled) textColor else (if (quiet) K.PrimarySoft else textColor).copy(alpha = 0.45f), fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1) }
 }
 
 /** Syncs playback with the timeline: playhead, play/pause and reloading after edits. */
 @OptIn(FlowPreview::class)
 @Composable
-fun PlaybackSync(controller: ProjectController, playback: ProgramPlayback, state: EditorState, onError: (String) -> Unit) {
+fun PlaybackSync(
+    controller: ProjectController, playback: ProgramPlayback, state: EditorState,
+    /**
+     * The stretch of the timeline playback goes round in, or null: the whole timeline (the color page: the clip being
+     * graded – a grade is judged over its clip, not by playing on into the next one). Asked at the start, and again when
+     * [loopKey] changes (another clip chosen, the page turned).
+     */
+    loopRange: () -> ClosedFloatingPointRange<Double>? = { null },
+    loopKey: () -> Any? = { null },
+    onError: (String) -> Unit,
+) {
     // always the latest callback (not the one from the first composition)
     val onErrorNow by androidx.compose.runtime.rememberUpdatedState(onError)
     LaunchedEffect(playback) {
@@ -423,6 +446,11 @@ fun PlaybackSync(controller: ProjectController, playback: ProgramPlayback, state
         se.gendut.klipp.engine.ScrubFrames.paused = state.playing
         if (state.playing) {
             runCatching { if (playback.player.isScrubbingModeEnabled) playback.player.isScrubbingModeEnabled = false }
+            val fps0 = controller.snapshot.fps.takeIf { it > 0.0 } ?: 25.0
+            var key = loopKey()
+            var range = loopRange()
+            // (outside the stretch, or on its last frame: from its start)
+            range?.let { r -> if (state.playhead < r.start || state.playhead >= r.endInclusive - 1.0 / fps0) state.playhead = r.start.toFloat() }
             val err = playback.start(state.playhead.toDouble())
             if (err != null) { onError(err); state.playing = false; return@LaunchedEffect }
             var lastPos = -1.0
@@ -433,7 +461,21 @@ fun PlaybackSync(controller: ProjectController, playback: ProgramPlayback, state
                 val p = playback.player
                 val pos = playback.positionSec
                 playback.hint(pos)
-                if (p.playbackState == Player.STATE_READY || p.playbackState == Player.STATE_ENDED) { state.playhead = pos.toFloat(); loopHead[0] = state.playhead }
+                // (never past the film's end: played to the end the player's position ran on a little (a sound or an
+                // upper layer's hidden tail is longer) – the playhead stood after the end and the picture went black)
+                val end = controller.snapshot.sequence?.duration?.takeIf { it > 0.0 }
+                if (p.playbackState == Player.STATE_READY || p.playbackState == Player.STATE_ENDED) { state.playhead = (if (end != null) minOf(pos, end) else pos).toFloat(); loopHead[0] = state.playhead }
+                // going round in a stretch: another clip chosen (or the page turned) asks anew; at the stretch's end – half
+                // a frame early, so the next clip's first frame never shows – back to its start, still playing
+                val k = loopKey()
+                if (k != key) { key = k; range = loopRange() }
+                val r = range
+                if (r != null && p.playbackState != Player.STATE_IDLE && (pos < r.start - 0.5 / fps0 || pos >= r.endInclusive - 0.5 / fps0)) {
+                    state.playhead = r.start.toFloat(); loopHead[0] = state.playhead
+                    if (p.playbackState == Player.STATE_ENDED) playback.start(r.start) else playback.seek(r.start)
+                    lastPos = -1.0; stuckFrames = 0
+                    continue
+                }
                 when {
                     // Klipp Lab: loop on – from the start again
                     p.playbackState == Player.STATE_ENDED -> if (state.loop) {
@@ -469,7 +511,8 @@ fun PlaybackSync(controller: ProjectController, playback: ProgramPlayback, state
                 // than the playhead, so an edit after a pause landed elsewhere than what was seen). The playhead goes to the
                 // nearest frame and the paused player is sought there – a paused seek shows exactly that frame
                 val fps = controller.snapshot.fps.takeIf { it > 0.0 } ?: 25.0
-                val snapped = playheadSec((Math.round(playback.positionSec * fps) / fps).toFloat(), fps)
+                val end = controller.snapshot.sequence?.duration?.takeIf { it > 0.0 } ?: Double.MAX_VALUE
+                val snapped = playheadSec((Math.round(minOf(playback.positionSec, end) * fps) / fps).toFloat(), fps)
                 pauseSnap = snapped.toFloat()
                 state.playhead = snapped.toFloat()
                 playback.seek(snapped)
@@ -481,10 +524,15 @@ fun PlaybackSync(controller: ProjectController, playback: ProgramPlayback, state
     LaunchedEffect(Unit) {
         var settle: kotlinx.coroutines.Job? = null
         var last = state.playhead
-        snapshotFlow { state.playhead }.collect { ph ->
-            if (state.playing || kotlin.math.abs(ph - last) < 0.0005f) { last = ph; return@collect }
+        // (left mid-scrub – the project closed: nothing stays "scrubbing", the titles go with the playhead)
+        try { snapshotFlow { state.playhead }.collect { ph ->
+            // playing: no scrub – one still settling is dropped (it sought and held the titles at its place while the film
+            // played), and the titles go with the playhead
+            if (state.playing) { last = ph; settle?.cancel(); settle = null; state.scrubbing = false; state.pictureAt = null; return@collect }
+            // (no scrub comes of it: the titles go with the playhead)
+            if (kotlin.math.abs(ph - last) < 0.0005f) { last = ph; if (!state.scrubbing) state.pictureAt = null; return@collect }
             // (the playhead set where playback paused: already sought, no still)
-            if (ph == pauseSnap) { last = ph; pauseSnap = -1f; return@collect }
+            if (ph == pauseSnap) { last = ph; pauseSnap = -1f; if (!state.scrubbing) state.pictureAt = null; return@collect }
             last = ph
             state.scrubbing = true
             settle?.cancel()
@@ -493,6 +541,8 @@ fun PlaybackSync(controller: ProjectController, playback: ProgramPlayback, state
                 val before = playback.framesShown
                 playback.seek(ph.toDouble())
                 kotlinx.coroutines.withTimeoutOrNull(900) { snapshotFlow { playback.framesShown }.first { it != before } }
+                // (the player's own picture in sight: it is this place's now – the titles with it)
+                if (!state.previewCovers) state.pictureAt = ph
                 // and the player is ready (not in the middle of new buffering) – then a few more frames, so the surface
                 // surely shows the frame before the still is removed (otherwise it could flash black)
                 kotlinx.coroutines.withTimeoutOrNull(600) {
@@ -502,8 +552,9 @@ fun PlaybackSync(controller: ProjectController, playback: ProgramPlayback, state
                 kotlinx.coroutines.withTimeoutOrNull(2500) { snapshotFlow { playback.picking }.first { !it } }
                 kotlinx.coroutines.delay(100)
                 state.scrubbing = false
+                state.pictureAt = null
             }
-        }
+        } } finally { state.scrubbing = false; state.pictureAt = null }
     }
     // a stall watch: playing, but the main player's position doesn't move. Media3's composition player can end up
     // buffering without loading anything (with a second of media ready) and then waits forever – a seek to the same
@@ -614,6 +665,10 @@ fun SourcePanel(
     setMarks: suspend (Double?, Double?) -> Unit,
     edit: (overwrite: Boolean, onDone: () -> Unit) -> Unit,
     onClose: () -> Unit,
+    /** The magnetic timeline: connect the marked part above the storyline at the playhead (null = no Connect button). */
+    connect: ((onDone: () -> Unit) -> Unit)? = null,
+    /** The magnetic timeline: replace the selected storyline clip (or the one at the playhead) with the source. */
+    replace: ((onDone: () -> Unit) -> Unit)? = null,
     /** Fill the given height (landscape column): the picture takes what the controls leave. */
     fill: Boolean = false,
     /** The clip's transcript: the Text view picks sentences as in/out (null = no text view). */
@@ -634,7 +689,8 @@ fun SourcePanel(
     LaunchedEffect(m) { state.sourceInText = false }
     var sentencesMarked by remember(m) { mutableStateOf<IntRange?>(null) }
 
-    LaunchedEffect(m) { state.playing = false; source.open(m.id, uri, pos) }
+    // (a picture has nothing to play: shown as an image, the player let go)
+    LaunchedEffect(m) { state.playing = false; if (m.still) source.close() else source.open(m.id, uri, pos) }
     LaunchedEffect(playing) {
         if (playing) {
             source.player.play()
@@ -647,13 +703,16 @@ fun SourcePanel(
     }
     fun seek(t: Double) { pos = t.coerceIn(0.0, m.duration); source.seek(pos) }
     fun pushMarks() { scope.launch { setMarks(markIn, markOut) } }
-    fun doEdit(overwrite: Boolean) {
+    fun doEdit(overwrite: Boolean, connecting: Boolean = false, replacing: Boolean = false) {
         playing = false
         haptics.confirm()
         scope.launch {
             setMarks(markIn, markOut)
             // picking by text: stay in the source for the next sentences (the timeline playhead moved past the new clip)
-            edit(overwrite) { if (textMode) sentencesMarked = null else onClose() }
+            val done = { if (textMode) sentencesMarked = null else onClose() }
+            val c = connect
+            val r = replace
+            if (replacing && r != null) r(done) else if (connecting && c != null) c(done) else edit(overwrite, done)
         }
     }
 
@@ -663,26 +722,26 @@ fun SourcePanel(
             RoundIcon(Ic.Back, stringResource(R.string.realmode_close_source)) { playing = false; onClose() }
             Column(Modifier.weight(1f)) {
                 Text(stringResource(R.string.realmode_source_title, m.name), color = K.OnSurface, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("${m.width}×${m.height} · ${"%.2f".format(fps)} fps · ${durText(m.duration)}", color = K.OnSurfaceVar, fontSize = 11.sp, maxLines = 1)
+                Text(if (m.still) "${m.width}×${m.height} · ${stringResource(R.string.realmode_source_picture)}" else "${m.width}×${m.height} · ${"%.2f".format(fps)} fps · ${durText(m.duration)}", color = K.OnSurfaceVar, fontSize = 11.sp, maxLines = 1)
             }
             Text(
                 formatTc(pos.toFloat()), color = K.OnSurface, fontSize = 13.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.padding(end = 4.dp)
             )
-            if (text != null) {
-                val bg by androidx.compose.animation.animateColorAsState(if (textMode) K.PrimaryContainer else Color.Transparent, label = "tx")
+            if (text != null && !m.still) {
+                val bg by androidx.compose.animation.animateColorAsState(if (textMode) K.Primary else Color.Transparent, label = "tx")
                 Box(
                     Modifier.padding(end = 6.dp).size(40.dp).clip(RoundedCornerShape(20.dp)).background(bg)
                         .clickable(onClickLabel = stringResource(if (textMode) R.string.source_show_picture else R.string.source_show_text)) { haptics.tick(); textMode = !textMode }
                         .testTag("source:text"),
                     contentAlignment = Alignment.Center,
-                ) { Icon(Ic.Transcript, stringResource(R.string.source_text), tint = if (textMode) K.PrimarySoft else K.OnSurface, modifier = Modifier.size(20.dp)) }
+                ) { Icon(Ic.Transcript, stringResource(R.string.source_text), tint = if (textMode) K.OnPrimary else K.OnSurface, modifier = Modifier.size(20.dp)) }
             }
         }
         // Image (or the clip as text)
         val area = Modifier.fillMaxWidth().then(if (fill) Modifier.weight(1f) else if (textMode) Modifier.height(300.dp) else Modifier.aspectRatio(16f / 9f))
         Box(area.background(Color.Black)) {
-            FitPlayerSurface(source.player, Modifier.fillMaxSize())
+            if (m.still) StillPreview(uri, Modifier.fillMaxSize()) else FitPlayerSurface(source.player, Modifier.fillMaxSize())
             if (textMode && text != null) SourceTextView(
                 m.id, m.duration, frame, text, pos, Modifier.fillMaxSize(),
                 selection = sentencesMarked, onSelect = { sentencesMarked = it },
@@ -690,8 +749,8 @@ fun SourcePanel(
                 onSeek = { playing = false; seek(it) },
             )
         }
-        // Scrub bar with in/out
-        ScrubBar(
+        // Scrub bar with in/out (not for a picture: it has no time – its clip gets the default length, then trimmed)
+        if (!m.still) ScrubBar(
             duration = m.duration, pos = pos, markIn = markIn, markOut = markOut,
             onScrub = { playing = false; seek(it) },
             onMoveIn = { markIn = it; sentencesMarked = null }, onMoveOut = { markOut = it; sentencesMarked = null },
@@ -699,7 +758,7 @@ fun SourcePanel(
         )
         val len = ((markOut ?: m.duration) - (markIn ?: 0.0)).coerceAtLeast(0.0) + if (markOut != null) frame else 0.0
         // Transport + insert/overwrite in one row
-        Row(
+        if (!m.still) Row(
             Modifier.fillMaxWidth().padding(horizontal = 8.dp).height(56.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -717,27 +776,53 @@ fun SourcePanel(
             Text(formatTc(len.toFloat()).substring(3), color = K.OnSurfaceVar, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-            EditButton(stringResource(R.string.realmode_insert), Ic.Split, K.SurfaceHighest, K.OnSurface, RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp, topEnd = 6.dp, bottomEnd = 6.dp), Modifier.weight(1f)) { doEdit(false) }
-            EditButton(stringResource(R.string.realmode_overwrite), Ic.Edit, K.SurfaceHigh, K.OnSurface, RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp, topEnd = 24.dp, bottomEnd = 24.dp), Modifier.weight(1f)) { doEdit(true) }
+            // the magnetic timeline: connect above the storyline first (as its edits go: connect, insert, overwrite)
+            if (connect != null) EditButton(stringResource(R.string.magnetic_connect), Ic.LiftUp, K.SurfaceHighest, K.OnSurface, RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp, topEnd = 6.dp, bottomEnd = 6.dp), Modifier.weight(1f).testTag("source:connect"), compact = true) { doEdit(false, connecting = true) }
+            EditButton(stringResource(R.string.realmode_insert), Ic.Split, K.SurfaceHighest, K.OnSurface, RoundedCornerShape(topStart = if (connect != null) 6.dp else 24.dp, bottomStart = if (connect != null) 6.dp else 24.dp, topEnd = 6.dp, bottomEnd = 6.dp), Modifier.weight(1f), compact = connect != null) { doEdit(false) }
+            EditButton(stringResource(R.string.realmode_overwrite), Ic.Overwrite, K.SurfaceHigh, K.OnSurface, RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp, topEnd = if (replace != null) 6.dp else 24.dp, bottomEnd = if (replace != null) 6.dp else 24.dp), Modifier.weight(1f), compact = connect != null) { doEdit(true) }
+            if (replace != null) EditButton(stringResource(R.string.realmode_replace), Ic.Copy, K.SurfaceHigh, K.OnSurface, RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp, topEnd = 24.dp, bottomEnd = 24.dp), Modifier.weight(1f).testTag("source:replace"), compact = true) { doEdit(false, replacing = true) }
         }
     }
 }
 
+/** A picture in the source monitor: the whole picture, fitted. */
 @Composable
-private fun EditButton(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, bg: Color, fg: Color, shape: RoundedCornerShape, modifier: Modifier, onClick: () -> Unit) {
+private fun StillPreview(uri: Uri, modifier: Modifier) {
+    val ctx = LocalContext.current
+    val img by produceState<ImageBitmap?>(null, uri) {
+        value = withContext(kotlinx.coroutines.Dispatchers.IO) { se.gendut.klipp.engine.Stills.thumbnail(ctx, uri, 1600)?.asImageBitmap() }
+    }
+    Box(modifier, contentAlignment = Alignment.Center) {
+        img?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
+    }
+}
+
+@Composable
+private fun EditButton(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, bg: Color, fg: Color, shape: RoundedCornerShape, modifier: Modifier, compact: Boolean = false, onClick: () -> Unit) {
     val src = remember { MutableInteractionSource() }
     Row(
         modifier.pressPop(src, 0.92f)
             .height(48.dp).clip(shape).background(bg)
             .clickable(interactionSource = src, indication = null) {
                 onClick()
-            },
+            }
+            .padding(horizontal = 6.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(icon, null, tint = fg, modifier = Modifier.size(22.dp))
-        Spacer(Modifier.width(8.dp))
-        Text(label, color = fg, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        // (three buttons share the row on the magnetic timeline: smaller)
+        Icon(icon, null, tint = fg, modifier = Modifier.size(if (compact) 18.dp else 22.dp))
+        Spacer(Modifier.width(if (compact) 5.dp else 8.dp))
+        // (four of them share the row when a clip is selected on the magnetic timeline: the name shrinks to its room
+        // before it is cut)
+        val top = if (compact) 13.sp else 16.sp
+        androidx.compose.foundation.text.BasicText(
+            label, color = { fg }, maxLines = 1, softWrap = false,
+            style = androidx.compose.ui.text.TextStyle(
+                fontSize = top, fontWeight = FontWeight.Bold, fontFamily = Type.Plain,
+            ),
+            autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 9.sp, maxFontSize = top, stepSize = 0.5.sp),
+        )
     }
 }
 

@@ -302,6 +302,56 @@ fn audio_crossfade_and_fade_out() {
 }
 
 #[test]
+fn fade_at_a_cut_is_one_sided_and_replaces_the_crossfade() {
+    // two clips that touch at 3 s, on V1 and A1
+    let mut b = Bridge::new();
+    ok(&mut b, "file.import", json!({"paths": [media("klipp_a.mp4")]}));
+    ok(&mut b, "file.newSequence", json!({"width": 1280, "height": 720, "fps": 25.0}));
+    let tps = filmcraft_engine::time::TICKS_PER_SECOND;
+    for (inn, at) in [(1, 0.0), (5, 3.0)] {
+        ok(&mut b, "project.setMarks", json!({"item": 1, "in": inn * tps, "out": (inn + 3) * tps - tps / 25}));
+        ok(&mut b, "source.open", json!({"item": 1}));
+        ok(&mut b, "playhead.set", json!({"seconds": at}));
+        ok(&mut b, "source.insert", json!({}));
+    }
+    let snap: Value = serde_json::from_str(&b.snapshot()).unwrap();
+    let v = snap["sequence"]["video"][0]["clips"].as_array().unwrap().clone();
+    let (v0, v1) = (v[0]["id"].as_u64().unwrap(), v[1]["id"].as_u64().unwrap());
+    let a = snap["sequence"]["audio"][0]["clips"].as_array().unwrap().clone();
+    let a0 = a[0]["id"].as_u64().unwrap();
+    // a crossfade first (the engine's command, as dragging across the cut gives)
+    ok(&mut b, "sequence.applyVideoTransition", json!({"clip": v0, "effect": "cross_dissolve", "frames": 20, "edge": "out"}));
+    // the fade handle dragged back into the first clip: a fade out that ends at the cut, the second clip untouched
+    ok(&mut b, "klipp.fadeAtCut", json!({"clip": v0, "effect": "cross_dissolve", "frames": 25, "edge": "out"}));
+    let snap: Value = serde_json::from_str(&b.snapshot()).unwrap();
+    let tr = snap["sequence"]["video"][0]["transitions"].as_array().unwrap().clone();
+    assert_eq!(tr.len(), 1, "the crossfade is replaced: {tr:?}");
+    assert_eq!(tr[0]["from"], v0);
+    assert!(tr[0]["to"].is_null(), "one-sided: {tr:?}");
+    assert!((tr[0]["start"].as_f64().unwrap() - 2.0).abs() < 1e-6 && (tr[0]["duration"].as_f64().unwrap() - 1.0).abs() < 1e-6, "{tr:?}");
+    // a fade in on the second clip, also at the cut
+    ok(&mut b, "klipp.fadeAtCut", json!({"clip": v1, "effect": "cross_dissolve", "frames": 10, "edge": "in"}));
+    let snap: Value = serde_json::from_str(&b.snapshot()).unwrap();
+    let tr = snap["sequence"]["video"][0]["transitions"].as_array().unwrap().clone();
+    assert_eq!(tr.len(), 2, "{tr:?}");
+    let fin = tr.iter().find(|x| x["to"] == v1).unwrap();
+    assert!(fin["from"].is_null() && (fin["start"].as_f64().unwrap() - 3.0).abs() < 1e-6 && (fin["duration"].as_f64().unwrap() - 0.4).abs() < 1e-6, "{fin}");
+    // longer than the clip: the clip's length
+    ok(&mut b, "klipp.fadeAtCut", json!({"clip": v0, "effect": "cross_dissolve", "frames": 500, "edge": "out"}));
+    let snap: Value = serde_json::from_str(&b.snapshot()).unwrap();
+    let out = snap["sequence"]["video"][0]["transitions"].as_array().unwrap().iter().find(|x| x["from"] == v0).unwrap().clone();
+    assert!((out["start"].as_f64().unwrap()).abs() < 1e-6 && (out["duration"].as_f64().unwrap() - 3.0).abs() < 1e-6, "{out}");
+    // audio as well, and one undo step each
+    ok(&mut b, "klipp.fadeAtCut", json!({"clip": a0, "effect": "constant_power", "frames": 25, "edge": "out", "audio": true}));
+    let snap: Value = serde_json::from_str(&b.snapshot()).unwrap();
+    let at = snap["sequence"]["audio"][0]["transitions"].as_array().unwrap().clone();
+    assert!(at.len() == 1 && at[0]["to"].is_null() && at[0]["from"] == a0, "{at:?}");
+    ok(&mut b, "edit.undo", json!({}));
+    let snap: Value = serde_json::from_str(&b.snapshot()).unwrap();
+    assert!(snap["sequence"]["audio"][0]["transitions"].as_array().unwrap().is_empty());
+}
+
+#[test]
 fn caption_delete() {
     let mut b = Bridge::new();
     ok(&mut b, "file.import", json!({"paths": [media("klipp_a.mp4")]}));
@@ -1388,7 +1438,8 @@ fn rendered_effects_keep_length_and_time() {
 
 #[test]
 fn own_rendered_noise_reduction_is_strong_from_the_start() {
-    // (not 48 kHz: Klipp's own cleaning) noise, then a tone over it from 1 s: the noise goes down at once, the tone stays
+    // Klipp's own cleaning (the network's fallback; asked for with "own"): noise, then a tone over it from 1 s – the
+    // noise goes down at once, the tone stays
     let r = 48_000usize;
     let mut x = hiss(r * 3, 0.05, 5);
     for i in r..r * 3 {
@@ -1396,13 +1447,13 @@ fn own_rendered_noise_reduction_is_strong_from_the_start() {
         x[i * 2] += v;
         x[i * 2 + 1] += v;
     }
-    let y = offline_run_at(json!([{"i": 0, "id": "denoise", "on": true, "p": {"amount": 40.0}}]), &x, 44_100);
+    let y = offline_run_at(json!([{"i": 0, "id": "denoise", "on": true, "p": {"amount": 40.0, "own": 1.0}}]), &x, 44_100);
     let (n0, n1) = (rms_db(&x[..r * 2 / 2]), rms_db(&y[..r * 2 / 2]));
     assert!(n1 < n0 - 14.0, "noise {n0:.1} → {n1:.1} dB in the first half second");
     let (t0, t1) = (rms_db(&x[r * 2 + r..]), rms_db(&y[r * 2 + r..]));
     assert!((t0 - t1).abs() < 1.0, "tone {t0:.1} → {t1:.1} dB");
     // stronger with more
-    let z = offline_run_at(json!([{"i": 0, "id": "denoise", "on": true, "p": {"amount": 100.0}}]), &x, 44_100);
+    let z = offline_run_at(json!([{"i": 0, "id": "denoise", "on": true, "p": {"amount": 100.0, "own": 1.0}}]), &x, 44_100);
     assert!(rms_db(&z[..r]) < n1 - 5.0);
 }
 
@@ -1455,4 +1506,73 @@ fn rendered_noise_reduction_brings_real_speech_out() {
     let y = offline_run(json!([{"i": 0, "id": "denoise", "on": true, "p": {"amount": 40.0}}]), &noisy);
     let after = si_sdr(&y, &clean[..n]);
     assert!(after > before + 7.0, "SI-SDR {before:.1} → {after:.1} dB");
+}
+
+/// Sound at 44.1 kHz gets the network too (resampled to its 48 kHz and back): real speech under noise comes out about
+/// as clean as at 48 kHz, clearly better than Klipp's own cleaning, and in time (no shift against the input).
+#[test]
+fn rendered_noise_reduction_at_44k_uses_the_network() {
+    let dir = std::env::var("KLIPP_TEST_MEDIA").expect("set KLIPP_TEST_MEDIA to the folder with the test clips");
+    let read = |n: &str| -> Vec<f32> {
+        let b = std::fs::read(format!("{dir}/{n}")).unwrap_or_else(|_| panic!("{n} missing in KLIPP_TEST_MEDIA"));
+        let ch = u16::from_le_bytes([b[22], b[23]]) as usize;
+        let start = b.windows(4).position(|w| w == b"data").unwrap() + 8;
+        b[start..].chunks_exact(2 * ch).map(|f| i16::from_le_bytes([f[0], f[1]]) as f32 / 32768.0).collect()
+    };
+    // 48 kHz → 44.1 kHz with plain linear interpolation of a 2× oversampled… simply: every 48k sample at its 44.1k time
+    // (a test signal only needs to be the same for the reference and the input)
+    let to44 = |x: &[f32]| -> Vec<f32> {
+        let n = x.len() * 147 / 160;
+        (0..n).map(|i| { let t = i as f64 * 160.0 / 147.0; let k = t as usize; let f = (t - k as f64) as f32; x[k] * (1.0 - f) + x.get(k + 1).copied().unwrap_or(0.0) * f }).collect()
+    };
+    let clean = to44(&read("df_clean.wav"));
+    let noise = to44(&read("df_noise.wav"));
+    let n = clean.len().min(noise.len());
+    let st = |v: &[f32]| v.iter().flat_map(|x| [*x, *x]).collect::<Vec<f32>>();
+    let (clean, noise) = (st(&clean[..n]), st(&noise[..n]));
+    let (cs, ns) = (rms_db(&clean), rms_db(&noise));
+    let g = 10f32.powf((cs - ns - 5.0) / 20.0);
+    let noisy: Vec<f32> = (0..clean.len()).map(|i| clean[i] + g * noise[i]).collect();
+    let before = si_sdr(&noisy, &clean);
+    let y = offline_run_at(json!([{"i": 0, "id": "denoise", "on": true, "p": {"amount": 40.0}}]), &noisy, 44_100);
+    assert_eq!(y.len(), noisy.len());
+    let after = si_sdr(&y, &clean);
+    // the same lag search as a listener would notice: the best match is at zero shift
+    let lag = (-40i64..=40).max_by(|&a, &b| {
+        let c = |d: i64| (2000..clean.len() / 2 - 2000).map(|i| clean[i * 2] as f64 * y[((i as i64 + d) * 2) as usize] as f64).sum::<f64>();
+        c(a).total_cmp(&c(b))
+    }).unwrap();
+    println!("44.1 kHz: SI-SDR {before:.1} → {after:.1} dB, lag {lag}");
+    assert_eq!(lag, 0, "the cleaned sound is shifted by {lag} samples");
+    assert!(after > before + 7.0, "SI-SDR {before:.1} → {after:.1} dB");
+}
+
+/// A file with three audio streams (three.mov in KLIPP_TEST_MEDIA) lands as V1 + A1–A3, all linked. With linked selection
+/// off, ripple-deleting the sounds of streams 2 and 3 is refused (the picture on sync-locked V1 is "in the way") and
+/// changes nothing; a plain delete removes just them. The app falls back to the plain delete (ProjectController.delete).
+#[test]
+fn deleting_second_stream_sounds_needs_plain_delete() {
+    let mut b = Bridge::new();
+    ok(&mut b, "file.import", json!({"paths": [media("three.mov")]}));
+    ok(&mut b, "file.newSequence", json!({"width": 1280, "height": 720, "fps": 25.0}));
+    ok(&mut b, "source.open", json!({"item": 1}));
+    ok(&mut b, "source.insert", json!({}));
+    ok(&mut b, "sequence.linkedSelection", json!({"on": false}));
+    let count = |b: &Bridge| -> Vec<usize> {
+        let snap: Value = serde_json::from_str(&b.snapshot()).unwrap();
+        let q = &snap["sequence"];
+        [&q["video"][0]].into_iter().chain(q["audio"].as_array().unwrap().iter())
+            .map(|t| t["clips"].as_array().map(|c| c.len()).unwrap_or(0)).collect()
+    };
+    let snap: Value = serde_json::from_str(&b.snapshot()).unwrap();
+    let audio = snap["sequence"]["audio"].as_array().unwrap();
+    assert_eq!(count(&b), vec![1, 1, 1, 1]);
+    assert_eq!(audio[2]["clips"][0]["audioStream"], 2);
+    let ids: Vec<u64> = audio[1..].iter().map(|t| t["clips"][0]["id"].as_u64().unwrap()).collect();
+    let r: Value = serde_json::from_str(&b.execute("edit.rippleDelete", &json!({"clips": ids}).to_string())).unwrap();
+    assert_eq!(r["ok"], false, "{r}");
+    assert!(r["error"].as_str().unwrap().contains("sync"), "{r}");
+    assert_eq!(count(&b), vec![1, 1, 1, 1], "a refused ripple changes nothing");
+    ok(&mut b, "edit.clear", json!({"clips": ids}));
+    assert_eq!(count(&b), vec![1, 1, 0, 0], "the plain delete takes just the two sounds");
 }

@@ -10,6 +10,7 @@
 # Klipp Lab: Cinematic RAW frames for the GPU develop (libklipp_craw) and DNG frames (libklipp_dng)
 -keep class se.gendut.klipp.engine.Craw17u { native <methods>; }
 -keep class se.gendut.klipp.engine.DngSeq17u { native <methods>; }
+-keep class se.gendut.klipp.engine.Rraw17u { native <methods>; }
 
 # whisper_jni.cpp anropar lyssnarens onProgress(int) via GetMethodID – namnet och signaturen måste finnas kvar.
 -keep interface se.gendut.klipp.engine.Whisper$Listener { *; }
@@ -18,4 +19,26 @@
 # Krasch-rapporter: behåll rader och filnamn i stackspår (kartfilen sparas av bygget).
 -keepattributes SourceFile,LineNumberTable
 
+# ONNX Runtime (exact word edges): its native code finds the Java classes and constructors by name
+-keep class ai.onnxruntime.** { *; }
+
+# MediaPipe (face following): its native library finds Java classes, fields and methods by name (packets, the graph's
+# callbacks, the tasks' option and result classes), and protobuf lite reads the generated messages' fields by name.
+# The usage-statistics transport (com.google.android.datatransport) is left out on purpose (app/build.gradle.kts):
+# only MediaPipe's RemoteLoggingClient refers to it, and nothing creates that.
+-keep class com.google.mediapipe.** { *; }
+# MediaPipe's graph logs through Flogger, which finds the calling class by walking the stack past its own classes by
+# name: renamed, it found no caller ("no caller found on the stack") and no MediaPipe task could be created
+-keep class com.google.common.flogger.** { *; }
+-keepclassmembers class * extends com.google.protobuf.GeneratedMessageLite { <fields>; }
+-dontwarn com.google.android.datatransport.**
+# Referenced but not in the app, and never used by face following: LiteRT-LM (an optional dependency of the image
+# embedder), AutoValue's annotations, and two framework protos (graph profiler and templates)
+-dontwarn com.google.ai.edge.litertlm.**
+-dontwarn com.google.auto.value.**
+-dontwarn com.google.mediapipe.proto.CalculatorProfileProto$*
+-dontwarn com.google.mediapipe.proto.GraphTemplateProto$*
+
 -keep class se.gendut.klipp.engine.CrawImport { native <methods>; }
+# MotionCam .mcraw (libklipp_mcraw): mcraw_jni.cpp's functions are found by class and method name
+-keep class se.gendut.klipp.engine.Mcraw { native <methods>; }

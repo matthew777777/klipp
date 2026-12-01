@@ -218,7 +218,7 @@ object McrawConvert {
             // One decode thread was the limit (13 ms a frame, 21-27 ms with other work running). Buffers: each thread
             // holds at most one queued and one being decoded, plus the one being drawn.
             class Frame(val index: Int, val buf: ByteBuffer, val meta: JSONObject?)
-            val READERS = readerCount(draft, lib === Craw17u || lib === DngSeq17u)
+            val READERS = readerCount(draft, lib === Craw17u || lib === DngSeq17u || lib === Rraw17u)
             val nBuf = READERS * 2 + 1
             val free = ArrayBlockingQueue<ByteBuffer>(nBuf).apply { repeat(nBuf) { add(ByteBuffer.allocateDirect(bytes).order(ByteOrder.LITTLE_ENDIAN)) } }
             val readyQ = List(READERS) { ArrayBlockingQueue<Frame>(1) }

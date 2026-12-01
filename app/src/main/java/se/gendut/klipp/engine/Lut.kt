@@ -121,7 +121,7 @@ class CubeLut(val name: String, val size: Int, val data: FloatArray, val domainM
 
         private val WS = Regex("\\s+")
 
-        /** Klipp Lab: the numbers on a value line into [out] (up to 4; a '#' ends the line); how many, or -1 if one isn't a number. */
+        /** The numbers on a value line into [out] (up to 4; a '#' ends the line): how many, or -1 if one isn't a number. */
         private fun floats(line: String, out: FloatArray): Int {
             var n = 0
             var i = 0
@@ -138,7 +138,7 @@ class CubeLut(val name: String, val size: Int, val data: FloatArray, val domainM
             return n
         }
 
-        /** A plain decimal (sign, digits, point, exponent) without making a string; null if it isn't one. */
+        /** A plain decimal (sign, digits, point, exponent) read without making a string; null if it isn't one. */
         private fun number(s: String, from: Int, to: Int): Float? {
             var i = from
             var neg = false
@@ -159,6 +159,7 @@ class CubeLut(val name: String, val size: Int, val data: FloatArray, val domainM
                 if (!ed) return null
                 scale += if (eneg) -e else e
             }
+            // anything else (NaN, a hex float…): the platform's parser decides, as before
             if (i != to) return s.substring(from, to).toFloatOrNull()
             val v = if (scale >= 0) mant * Math.pow(10.0, scale.toDouble()) else mant / Math.pow(10.0, -scale.toDouble())
             return (if (neg) -v else v).toFloat()
@@ -172,8 +173,8 @@ class CubeLut(val name: String, val size: Int, val data: FloatArray, val domainM
             // the values in a growing FloatArray (not a list of boxed Floats – a 65³ LUT has 824,000 values)
             var values = FloatArray(3 * 33 * 33 * 33)
             var count = 0
-            // Klipp Lab: the value lines (all but a few) are read without a regex or new strings – a 65³ LUT has 275,000
-            // of them, and splitting each with a regex made a pack of large LUTs take a minute to import
+            // the value lines (all but a few) are read without a regex or new strings – a 65³ LUT has 275,000 of them,
+            // and splitting each with a regex made a .zip of large LUTs take about a minute to import
             val tmp = FloatArray(4)
             for (raw in text.lineSequence()) {
                 val c0 = raw.firstOrNull { it != ' ' && it != '\t' } ?: continue
@@ -379,14 +380,14 @@ object LutStore {
         names += BLEACH
         val d = dir ?: return
         d.listFiles { f -> f.isFile && f.name.endsWith(".cube", true) }?.sortedBy { it.name.lowercase() }?.forEach { names += it.nameWithoutExtension }
-        // Klipp Lab: a folder is a group (from a zip's folders); its LUTs are named "Group/Name"
+        // a folder is a group (from a zip's folders); its LUTs are named "Group/Name"
         d.listFiles { f -> f.isDirectory }?.sortedBy { it.name.lowercase() }?.forEach { g ->
             g.listFiles { f -> f.isFile && f.name.endsWith(".cube", true) }?.sortedBy { it.name.lowercase() }
                 ?.forEach { names += g.name + "/" + it.nameWithoutExtension }
         }
     }
 
-    // ------------------------------------------------------------------ Klipp Lab: groups, zip import, delete
+    // ------------------------------------------------------------------ groups, zip import, delete
 
     /** The built-in LUTs (not files: they can't be deleted). */
     fun isBuiltIn(name: String) = name == TEAL_ORANGE || name == BLEACH
@@ -397,7 +398,25 @@ object LutStore {
     /** The name shown for [name]: without its group. */
     fun shortName(name: String): String = name.substringAfterLast('/')
 
-    private fun clean(s: String) = s.replace(Regex("[^\\p{L}\\p{N} _.-]"), "_").trim().take(40)
+    // (no leading dots: "." or ".." from a zip's folder names would point outside the LUT folder)
+    private fun clean(s: String) = s.replace(Regex("[^\\p{L}\\p{N} _.-]"), "_").trim().trimStart('.').trim().take(40)
+
+    /** The largest .cube read (a 129³ LUT is about 60 MB of text): a bigger zip entry is skipped, not read into memory. */
+    private const val MAX_CUBE = 96L shl 20
+
+    private fun readCapped(input: java.io.InputStream): String? {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(64 shl 10)
+        var total = 0L
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > MAX_CUBE) return null
+            out.write(buf, 0, n)
+        }
+        return out.toString(Charsets.UTF_8.name())
+    }
 
     private fun forget(name: String) {
         cache.remove(name)
@@ -417,22 +436,12 @@ object LutStore {
      * after the zip). Returns the names imported, in order; a file that is not a valid 3D LUT is skipped and counted in
      * [ImportResult.failed].
      */
-    /** Klipp Lab: the import's progress for the strip at the top ("Importing LUTs… 12"), null when none runs. */
+    /** Klipp Lab: the import's progress for the strip at the top ("Importing LUTs…"), null when none runs. */
     var status by androidx.compose.runtime.mutableStateOf<String?>(null)
 
     fun importAll(context: Context, uris: List<android.net.Uri>): ImportResult {
         status = "Importing LUTs…"
-        val t0 = System.nanoTime()
-        var r: ImportResult? = null
-        try { return importAll0(context, uris).also { r = it } } finally {
-            status = null
-            // (how long it took, for comparing: Android/data/<app>/files/lut_import.txt)
-            runCatching {
-                java.io.File(context.getExternalFilesDir(null), "lut_import.txt").appendText(
-                    "${java.time.LocalDateTime.now().withNano(0)}  ${uris.size} file(s) → ${r?.names?.size ?: 0} LUTs, ${r?.failed ?: 0} failed, " +
-                        "${(System.nanoTime() - t0) / 1_000_000} ms\n")
-            }
-        }
+        try { return importAll0(context, uris) } finally { status = null }
     }
 
     private fun importAll0(context: Context, uris: List<android.net.Uri>): ImportResult {
@@ -457,7 +466,8 @@ object LutStore {
                             val folder = path.substringBeforeLast('/', "").substringAfterLast('/')
                             val group = clean(folder.ifEmpty { zipGroup }).ifEmpty { "LUT" }
                             val name = clean(file.substringBeforeLast('.')).ifEmpty { "LUT" }
-                            val text = zip.readBytes().toString(Charsets.UTF_8)
+                            val text = readCapped(zip)
+                            if (text == null) { failed++; continue }
                             val key = "$group/$name"
                             val lut = runCatching { CubeLut.parseCube(name, text) }.getOrNull()
                             if (lut == null) { failed++; continue }
@@ -466,7 +476,6 @@ object LutStore {
                             forget(key)
                             cache[key] = lut
                             done += key
-                            status = "Importing LUTs… ${done.size}"
                         }
                     }
                 }.onFailure { failed++ }

@@ -28,7 +28,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,6 +44,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import se.gendut.klipp.engine.ExportSettings
 
 /** App-wide settings (apply to all projects). Stored in "klipp". */
@@ -56,10 +56,54 @@ object AppPrefs {
     fun setTrackDensity(c: Context, d: Float) { p(c).edit().putFloat("trackDensity", d).apply(); se.gendut.klipp.engine.WindowTracker.density = d }
     fun trackFollowSize(c: Context): Boolean = p(c).getBoolean("trackFollowSize", true)
     fun setTrackFollowSize(c: Context, on: Boolean) { p(c).edit().putBoolean("trackFollowSize", on).apply(); se.gendut.klipp.engine.WindowTracker.followSize = on }
+    /** Track faces instead of points (see WindowTracker.faces). */
+    fun trackFaces(c: Context): Boolean = p(c).getBoolean("trackFaces", false)
+    fun setTrackFaces(c: Context, on: Boolean) { p(c).edit().putBoolean("trackFaces", on).apply(); se.gendut.klipp.engine.WindowTracker.faces = on }
 
     /** Playhead locked in the center when the app starts. */
     fun centerDefault(c: Context): Boolean = p(c).getBoolean("centerPlayhead", false)
     fun setCenterDefault(c: Context, on: Boolean) { p(c).edit().putBoolean("centerPlayhead", on).apply() }
+
+    /**
+     * Experimental features (Settings → Experimental, off by default): simple mode and the magnetic timeline. Off, the
+     * app is advanced mode on tracks whatever was chosen – the choices are kept, and come back when it is turned on.
+     */
+    fun experimental(c: Context): Boolean = p(c).getBoolean("experimental", false)
+    /** (Turned on: the first start's question is not put now – the Experimental page has the same choices.) */
+    fun setExperimental(c: Context, on: Boolean) { p(c).edit().putBoolean("experimental", on).remove("askMode").apply() }
+
+    /** The magnetic timeline (see Magnetic.kt), an experimental feature; off = track-based editing as always. */
+    fun magneticTimeline(c: Context): Boolean = experimental(c) && p(c).getBoolean("magneticTimeline", false)
+    fun setMagneticTimeline(c: Context, on: Boolean) { p(c).edit().putBoolean("magneticTimeline", on).apply() }
+
+    /**
+     * Simple mode (see Simple.kt), app-wide and experimental; stored as "appMode" = "simple" / "advanced" – missing =
+     * advanced.
+     */
+    fun simpleMode(c: Context): Boolean = experimental(c) && p(c).getString("appMode", null) == "simple"
+    /** The mode chosen (Settings, the ⋯ menu or the first start's question, which is then answered). */
+    fun setSimpleMode(c: Context, on: Boolean) { p(c).edit().putString("appMode", if (on) "simple" else "advanced").remove("askMode").apply() }
+    /** Simple mode's first tip (tap, hold, pinch) has been seen and closed. */
+    fun simpleTipSeen(c: Context): Boolean = p(c).getBoolean("simpleTipSeen", false)
+    fun setSimpleTipSeen(c: Context) { p(c).edit().putBoolean("simpleTipSeen", true).apply() }
+
+    /** The first start's question (simple or advanced) is waiting for an answer – only with the experimental features on. */
+    fun askMode(c: Context): Boolean = experimental(c) && p(c).getBoolean("askMode", false)
+    /** The question skipped: advanced, as for everyone who used the app before the modes. */
+    fun skipModeAsk(c: Context) = setSimpleMode(c, false)
+
+    /**
+     * At start, once: a phone that has used Klipp before (an update, projects or settings of its own) stays in advanced
+     * mode – nothing changes for it; a fresh install is asked once which mode it wants (see [askMode]).
+     * [updated]: the app was installed earlier and updated; [hasProjects]: there are saved projects.
+     */
+    fun initMode(c: Context, updated: Boolean, hasProjects: Boolean) {
+        val pr = p(c)
+        if (pr.contains("appMode") || pr.contains("askMode")) return
+        // (the experimental switch alone is no sign of an earlier install)
+        if (updated || hasProjects || pr.all.keys.any { it != "experimental" }) pr.edit().putString("appMode", "advanced").apply()
+        else pr.edit().putBoolean("askMode", true).apply()
+    }
 
     /** Magnetic snapping on when the app starts. */
     fun magnetDefault(c: Context): Boolean = p(c).getBoolean("magnet", true)
@@ -81,9 +125,22 @@ object AppPrefs {
     fun captionSeconds(c: Context): Float = p(c).getFloat("captionSec", 2f).coerceIn(0.5f, 20f)
     fun setCaptionSeconds(c: Context, s: Float) { p(c).edit().putFloat("captionSec", s).apply() }
 
-    /** The program monitor's height in portrait (dp); 0 = the default (16:9 of the width). */
-    fun monitorHeight(c: Context): Float = p(c).getFloat("monitorHeightDp", 0f)
-    fun setMonitorHeight(c: Context, dp: Float) { p(c).edit().putFloat("monitorHeightDp", dp).apply() }
+    /** The picture's share of the width in landscape (the rest is the timeline). */
+    const val LANDSCAPE_SPLIT = 0.46f
+    fun landscapeSplit(c: Context): Float = p(c).getFloat("landscapeSplit", LANDSCAPE_SPLIT).coerceIn(0.3f, 0.75f)
+    fun setLandscapeSplit(c: Context, f: Float) { p(c).edit().putFloat("landscapeSplit", f).apply() }
+
+    /**
+     * The program monitor's height in portrait (dp) per picture shape (key: width/height, 3 decimals); 0 = fit the
+     * shape. A height set before it was kept per shape (one for every project) is taken as the 16:9 one.
+     */
+    fun monitorHeightFor(c: Context, shape: String): Float =
+        p(c).getFloat("monitorH_$shape", if (shape == "1.778") p(c).getFloat("monitorHeightDp", 0f) else 0f)
+    fun setMonitorHeightFor(c: Context, shape: String, dp: Float) {
+        val e = p(c).edit().putFloat("monitorH_$shape", dp)
+        if (shape == "1.778") e.remove("monitorHeightDp")
+        e.apply()
+    }
 
     /** Tips already shown (first-run hints), by key. */
     fun tipSeen(c: Context, key: String): Boolean = p(c).getBoolean("tip_$key", false)
@@ -109,32 +166,33 @@ object AppPrefs {
     fun base(c: Context): Base = runCatching { Base.valueOf(p(c).getString("base", null) ?: "") }.getOrDefault(Base.DARK)
     fun setBase(c: Context, b: Base) { p(c).edit().putString("base", b.name).apply(); K.base = b }
 
-    /** Klipp Lab: the monitor's height per picture shape (key: width/height, 3 decimals); 0 = fit the shape. */
-    fun monitorHeightFor(c: Context, shape: String): Float = p(c).getFloat("monitorH17u_$shape", 0f)
-    fun setMonitorHeightFor(c: Context, shape: String, dp: Float) { p(c).edit().putFloat("monitorH17u_$shape", dp).apply() }
-
-    /** Klipp Lab: the picture's share of the width in landscape (the rest is the timeline). */
-    fun landscapeSplit(c: Context): Float = p(c).getFloat("landscapeSplit17u", 0.46f).coerceIn(0.3f, 0.75f)
-    fun setLandscapeSplit(c: Context, f: Float) { p(c).edit().putFloat("landscapeSplit17u", f).apply() }
-
     /** Klipp Lab: imported clips go straight to the end of the timeline (no source/Insert step). */
     fun addOnImport(c: Context): Boolean = p(c).getBoolean("addOnImport17u", true)
     fun setAddOnImport(c: Context, on: Boolean) { p(c).edit().putBoolean("addOnImport17u", on).apply() }
 
-    /** Klipp Lab: interface size (1 = Klipp's) and full screen (see [Ui17u]). */
-    fun uiScale(c: Context): Float = p(c).getFloat("uiScale17u", 0.9f).let { v -> Ui17u.SCALES.minBy { kotlin.math.abs(it - v) } }
-    fun setUiScale(c: Context, f: Float) { p(c).edit().putFloat("uiScale17u", f).apply(); Ui17u.scale = f }
-    fun immersive(c: Context): Boolean = p(c).getBoolean("immersive17u", true)
-    fun setImmersive(c: Context, on: Boolean, activity: android.app.Activity?) { p(c).edit().putBoolean("immersive17u", on).apply(); Ui17u.immersive = on; Ui17u.applyBars(activity) }
+    /** The media panel as a list with columns (instead of the grid of cards). */
+    fun mediaListView(c: Context): Boolean = p(c).getBoolean("mediaListView", false)
+    fun setMediaListView(c: Context, on: Boolean) { p(c).edit().putBoolean("mediaListView", on).apply() }
 
-    /** Loads what applies to the whole app (theme, haptics) – when the app starts. */
+    /** How fine the timeline draws waveforms. */
+    fun waveDetail(c: Context): WaveDetail = runCatching { WaveDetail.valueOf(p(c).getString("waveDetail", null) ?: "") }.getOrDefault(WaveDetail.NORMAL)
+    fun setWaveDetail(c: Context, d: WaveDetail) { p(c).edit().putString("waveDetail", d.name).apply(); WaveDetail.current = d }
+
+    /** Klipp Lab: interface size (1 = Klipp's) and full screen (Klipp's [UiLook]; the fork's keys and defaults). */
+    fun uiScale(c: Context): Float = p(c).getFloat("uiScale17u", 0.9f).let { v -> UiLook.SCALES.minBy { kotlin.math.abs(it - v) } }
+    fun setUiScale(c: Context, f: Float) { p(c).edit().putFloat("uiScale17u", f).apply(); UiLook.scale = f }
+    fun immersive(c: Context): Boolean = p(c).getBoolean("immersive17u", true)
+    fun setImmersive(c: Context, on: Boolean, activity: android.app.Activity?) { p(c).edit().putBoolean("immersive17u", on).apply(); UiLook.immersive = on; UiLook.applyBars(activity) }
+
+    /** Loads what applies to the whole app (theme, haptics, waveforms) – when the app starts. */
     fun apply(c: Context) {
-        Ui17u.scale = uiScale(c)
-        Ui17u.immersive = immersive(c)
+        UiLook.scale = uiScale(c)
+        UiLook.immersive = immersive(c)
         K.customSeed = customSeed(c)
         K.accent = accent(c)
         K.base = base(c)
         Haptics.enabled = haptics(c)
+        WaveDetail.current = waveDetail(c)
     }
 }
 
@@ -150,37 +208,55 @@ private fun secLabel(s: Float) = (if (s % 1f == 0f) s.toInt().toString() else "%
  *
  * @param onCenterDefault the playhead's default mode changed (also applies right away)
  * @param onMagnetDefault the snapping default changed (also applies right away)
+ * @param onMagnetic the magnetic timeline turned on or off (applies right away)
+ * @param simple simple mode (see Simple.kt): the first page offers what simple mode uses – appearance, the timeline's
+ *   default lengths, help and about – and the timeline page leaves out what simple mode decides itself (snapping, the
+ *   magnetic timeline) or doesn't show (the playhead mode, waveform detail); [onMode] switches it (on the Experimental
+ *   page)
+ * @param experimental the experimental features (simple mode and the magnetic timeline) are on: the Experimental page
+ *   offers them; [onExperimental] turns them on or off (off: advanced mode on tracks, the choices kept for later)
  */
 @Composable
-fun SettingsScreen(onClose: () -> Unit, onCenterDefault: (Boolean) -> Unit = {}, onMagnetDefault: (Boolean) -> Unit = {}) {
+fun SettingsScreen(onClose: () -> Unit, onCenterDefault: (Boolean) -> Unit = {}, onMagnetDefault: (Boolean) -> Unit = {}, onMagnetic: (Boolean) -> Unit = {},
+                   simple: Boolean = false, onMode: ((Boolean) -> Unit)? = null,
+                   experimental: Boolean = AppPrefs.experimental(LocalContext.current), onExperimental: (Boolean) -> Unit = {}) {
     val ctx = LocalContext.current
     val haptics = rememberHaptics()
     // (the empty parts take the touches too: the editor lies under the page)
-    Column(Modifier.fillMaxSize().background(K.Bg).pointerInput(Unit) {}.safeArea17u().testTag("settings")) {
+    Column(Modifier.fillMaxSize().background(K.Bg).pointerInput(Unit) {}.safeArea().testTag("settings")) {
         var page by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(-1) }
-        val pageTitles = listOf(stringResource(R.string.settings_group_appearance), stringResource(R.string.settings_group_timeline), stringResource(R.string.settings_group_pipeline), stringResource(R.string.settings_group_playback), stringResource(R.string.settings_group_export), stringResource(R.string.settings_group_developer), stringResource(R.string.settings_group_help), stringResource(R.string.settings_group_about), stringResource(R.string.settings17u_storage), "Grading for beginners")
+        val pageTitles = listOf(stringResource(R.string.settings_group_appearance), stringResource(R.string.settings_group_timeline), stringResource(R.string.settings_group_pipeline), stringResource(R.string.settings_group_playback), stringResource(R.string.settings_group_export), stringResource(R.string.settings_group_developer), stringResource(R.string.settings_group_help), stringResource(R.string.settings_group_about), stringResource(R.string.settings_group_experimental), stringResource(R.string.settings17u_storage), "Grading for beginners")
         val about = remember { AboutNav() }
         if (page >= 0) androidx.activity.compose.BackHandler { page = -1 }
         Row(Modifier.fillMaxWidth().height(60.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             RoundIcon(Ic.Back, stringResource(R.string.settings_back)) { if (page == 7 && about.pop()) Unit else if (page >= 0) page = -1 else onClose() }
-            Text((if (page == 7) aboutTitle(about) else null) ?: pageTitles.getOrNull(page) ?: stringResource(R.string.settings_title), color = K.OnSurface, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1,
+            Text((if (page == 7) aboutTitle(about) else null) ?: pageTitles.getOrNull(page) ?: stringResource(R.string.settings_title), color = K.OnSurface, fontSize = 28.sp, lineHeight = 36.sp, fontFamily = Type.Heavy, maxLines = 1,
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         }
         // a new page (or About's next step) starts at its top, not where the previous one was scrolled to
         val scroll = remember(page, about.stack.size) { androidx.compose.foundation.ScrollState(0) }
         Column(Modifier.weight(1f).verticalScroll(scroll).padding(bottom = 40.dp)) {
             when (page) {
-                -1 -> PanelCard(Modifier.padding(top = 8.dp)) {
+                -1 -> {
+                    PanelCard(Modifier.padding(top = 8.dp)) {
                     CategoryRow(stringResource(R.string.settings_group_appearance), stringResource(R.string.settings_cat_appearance), Ic.Eye, "set:cat:appearance") { page = 0 }
-                    CategoryRow(stringResource(R.string.settings_group_timeline), stringResource(R.string.settings_cat_timeline), Ic.Trim, "set:cat:timeline") { page = 1 }
-                    CategoryRow(stringResource(R.string.settings_group_pipeline), stringResource(R.string.settings_cat_pipeline), Ic.Film, "set:cat:pipeline") { page = 2 }
-                    CategoryRow(stringResource(R.string.settings_group_playback), stringResource(R.string.settings_cat_playback), Ic.Play, "set:cat:playback") { page = 3 }
-                    CategoryRow(stringResource(R.string.settings17u_storage), stringResource(R.string.settings17u_cat_storage), Ic.Folder, "set:cat:storage") { page = 8 }
-                    CategoryRow(stringResource(R.string.settings_group_export), stringResource(R.string.settings_cat_export), Ic.Download, "set:cat:export") { page = 4 }
-                    CategoryRow(stringResource(R.string.settings_group_developer), stringResource(R.string.settings_cat_developer), Ic.Gear, "set:cat:developer") { page = 5 }
+                    CategoryRow(stringResource(R.string.settings_group_timeline), stringResource(if (simple) R.string.simple_settings_timeline else R.string.settings_cat_timeline), Ic.Trim, "set:cat:timeline") { page = 1 }
+                    // (the picture pipeline, playback files, export defaults and the developer's tools: advanced mode's)
+                    if (!simple) {
+                        CategoryRow(stringResource(R.string.settings_group_pipeline), stringResource(R.string.settings_cat_pipeline), Ic.Film, "set:cat:pipeline") { page = 2 }
+                        CategoryRow(stringResource(R.string.settings_group_playback), stringResource(R.string.settings_cat_playback), Ic.Folder, "set:cat:playback") { page = 3 }
+                        CategoryRow(stringResource(R.string.settings17u_storage), stringResource(R.string.settings17u_cat_storage), Ic.Folder, "set:cat:storage") { page = 9 }
+                        CategoryRow(stringResource(R.string.settings_group_export), stringResource(R.string.settings_cat_export), Ic.Download, "set:cat:export") { page = 4 }
+                        CategoryRow(stringResource(R.string.settings_group_developer), stringResource(R.string.settings_cat_developer), Ic.Gear, "set:cat:developer") { page = 5 }
+                    }
                     CategoryRow(stringResource(R.string.settings_group_help), stringResource(R.string.settings_cat_help), Ic.Bulb, "set:cat:help") { page = 6 }
-                    CategoryRow("Grading for beginners", "Log footage to a finished image, step by step", Ic.Wheels, "set:cat:grading") { page = 9 }
+                    CategoryRow("Grading for beginners", "Log footage to a finished image, step by step", Ic.Wheels, "set:cat:grading") { page = 10 }
                     CategoryRow(stringResource(R.string.settings_group_about), stringResource(R.string.settings_cat_about), Ic.Transcript, "set:cat:about") { page = 7 }
+                    }
+                    // simple mode and the magnetic timeline: still being built (in both modes – simple mode is left here)
+                    PanelCard(Modifier.padding(top = 8.dp)) {
+                    CategoryRow(stringResource(R.string.settings_group_experimental), stringResource(R.string.settings_cat_experimental), Ic.Bolt, "set:cat:experimental") { page = 8 }
+                    }
                 }
                 0 -> PanelCard(Modifier.padding(top = 8.dp)) {
             Text(stringResource(R.string.settings_accent_color), color = K.OnSurfaceVar, fontSize = 13.sp, modifier = Modifier.padding(start = 16.dp, top = 4.dp))
@@ -210,16 +286,17 @@ fun SettingsScreen(onClose: () -> Unit, onCenterDefault: (Boolean) -> Unit = {},
             }
             AccentTones()
             DropField(stringResource(R.string.settings_background), Base.entries.map { Opt(it, it.label, it.hint, key = it.name) }, K.base, "base") { AppPrefs.setBase(ctx, it) }
-            // Klipp Lab: interface size and full screen
-            val sizeNames = listOf(stringResource(R.string.settings17u_size_normal), stringResource(R.string.settings17u_size_compact), stringResource(R.string.settings17u_size_small))
-            DropField(stringResource(R.string.settings17u_size), Ui17u.SCALES.mapIndexed { i, f -> Opt(f, sizeNames[i], "${(f * 100).toInt()} %", key = "ui$i") },
-                Ui17u.scale, "set:uiScale") { AppPrefs.setUiScale(ctx, it) }
-            SwitchRow(stringResource(R.string.settings17u_fullscreen), stringResource(R.string.settings17u_fullscreen_hint), Ui17u.immersive, "set:immersive") {
+            val sizeNames = listOf(stringResource(R.string.settings_ui_size_normal), stringResource(R.string.settings_ui_size_compact), stringResource(R.string.settings_ui_size_small))
+            DropField(stringResource(R.string.settings_ui_size), UiLook.SCALES.mapIndexed { i, f -> Opt(f, sizeNames[i], "${(f * 100).toInt()} %", key = "ui$i") },
+                UiLook.scale, "set:uiScale") { AppPrefs.setUiScale(ctx, it) }
+            SwitchRow(stringResource(R.string.settings_fullscreen), stringResource(R.string.settings_fullscreen_hint), UiLook.immersive, "set:immersive") {
                 AppPrefs.setImmersive(ctx, it, ctx as? android.app.Activity)
             }
 
                 }
                 1 -> PanelCard(Modifier.padding(top = 8.dp)) {
+            // (simple mode snaps and edits on the magnetic timeline always – these stay the advanced mode's choices)
+            if (!simple) {
             var center by remember { mutableStateOf(AppPrefs.centerDefault(ctx)) }
             SwitchRow(stringResource(R.string.settings_center_playhead), stringResource(R.string.settings_center_playhead_hint), center, "set:center") {
                 center = it; AppPrefs.setCenterDefault(ctx, it); onCenterDefault(it)
@@ -228,8 +305,9 @@ fun SettingsScreen(onClose: () -> Unit, onCenterDefault: (Boolean) -> Unit = {},
             SwitchRow(stringResource(R.string.settings_magnet), stringResource(R.string.settings_magnet_hint), magnet, "set:magnet") {
                 magnet = it; AppPrefs.setMagnetDefault(ctx, it); onMagnetDefault(it)
             }
+            }
             var addImport by remember { mutableStateOf(AppPrefs.addOnImport(ctx)) }
-            SwitchRow(stringResource(R.string.settings17u_add_on_import), stringResource(R.string.settings17u_add_on_import_hint), addImport, "set:addOnImport") {
+            SwitchRow(stringResource(R.string.settings_add_on_import), stringResource(R.string.settings_add_on_import_hint), addImport, "set:addOnImport") {
                 addImport = it; AppPrefs.setAddOnImport(ctx, it)
             }
             var vib by remember { mutableStateOf(AppPrefs.haptics(ctx)) }
@@ -244,6 +322,11 @@ fun SettingsScreen(onClose: () -> Unit, onCenterDefault: (Boolean) -> Unit = {},
             var capSec by remember { mutableStateOf(AppPrefs.captionSeconds(ctx)) }
             DropField(stringResource(R.string.settings_caption_length), CAPTION_SECONDS.map { Opt(it, secLabel(it), if (it == 2f) defaultHint else null, key = "c$it") },
                 capSec, "set:capSec") { capSec = it; AppPrefs.setCaptionSeconds(ctx, it) }
+            if (!simple) DropField(stringResource(R.string.settings_wave_detail), listOf(
+                Opt(WaveDetail.NORMAL, stringResource(R.string.settings_wave_normal), stringResource(R.string.settings_wave_normal_hint), key = "waveNormal"),
+                Opt(WaveDetail.DETAILED, stringResource(R.string.settings_wave_detailed), stringResource(R.string.settings_wave_detailed_hint), key = "waveDetailed"),
+                Opt(WaveDetail.MAX, stringResource(R.string.settings_wave_max), stringResource(R.string.settings_wave_max_hint), key = "waveMax"),
+            ), WaveDetail.current, "set:waveDetail") { AppPrefs.setWaveDetail(ctx, it) }
 
                 }
                 2 -> PanelCard(Modifier.padding(top = 8.dp)) {
@@ -288,7 +371,7 @@ fun SettingsScreen(onClose: () -> Unit, onCenterDefault: (Boolean) -> Unit = {},
 
                 }
                 // Klipp Lab: Storage – everything the app keeps on the phone, each with its Clear, and the warning limit
-                8 -> PanelCard(Modifier.padding(top = 8.dp)) {
+                9 -> PanelCard(Modifier.padding(top = 8.dp)) {
             StorageSummary(ctx)
             Storage17uRows(ctx)
             Proxy17uRow(ctx)
@@ -315,6 +398,7 @@ fun SettingsScreen(onClose: () -> Unit, onCenterDefault: (Boolean) -> Unit = {},
                 }
                 FlatTextButton(onClick = { se.gendut.klipp.engine.RenderCache.clear(); renderSize = 0 }, modifier = Modifier.testTag("set:clearRenders")) { Text(stringResource(R.string.settings_clear)) }
             }
+            McrawStorageRow(ctx)
 
             Clear17uAll(ctx)
                 }
@@ -352,8 +436,25 @@ fun SettingsScreen(onClose: () -> Unit, onCenterDefault: (Boolean) -> Unit = {},
             }, Modifier.padding(horizontal = 16.dp, vertical = 10.dp).testTag("set:showTips"))
             if (reset) Text(stringResource(R.string.settings_help_tips_back), color = K.OnSurfaceVar, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp).testTag("set:tipsBack"))
                 }
+                8 -> PanelCard(Modifier.padding(top = 8.dp)) {
+            // simple mode and the magnetic timeline: off, the app is advanced mode on tracks (the choices kept for later)
+            var on by remember { mutableStateOf(experimental) }
+            SwitchRow(stringResource(R.string.experimental_switch), stringResource(R.string.experimental_switch_hint), on, "set:experimental") {
+                on = it; AppPrefs.setExperimental(ctx, it); onExperimental(it)
+            }
+            if (on) {
+                if (onMode != null) ModeRow(simple, onMode)
+                // (simple mode edits on the magnetic timeline always: this is the advanced mode's choice)
+                if (!simple) {
+                    var magnetic by remember { mutableStateOf(AppPrefs.magneticTimeline(ctx)) }
+                    SwitchRow(stringResource(R.string.magnetic_setting), stringResource(R.string.magnetic_setting_hint), magnetic, "set:magnetic") {
+                        magnetic = it; AppPrefs.setMagneticTimeline(ctx, it); onMagnetic(it)
+                    }
+                }
+            }
+                }
                 7 -> AboutPage(about)
-                9 -> PanelCard(Modifier.padding(top = 8.dp)) { Grading17uGuide() }
+                10 -> PanelCard(Modifier.padding(top = 8.dp)) { Grading17uGuide() }
             }
         }
     }
@@ -373,7 +474,7 @@ private fun CategoryRow(title: String, hint: String, icon: androidx.compose.ui.g
 }
 
 @Composable
-private fun SwitchRow(title: String, hint: String, on: Boolean, tag: String, onChange: (Boolean) -> Unit) {
+internal fun SwitchRow(title: String, hint: String, on: Boolean, tag: String, onChange: (Boolean) -> Unit) {
     Row(
         Modifier.fillMaxWidth().clickable(onClickLabel = title) { onChange(!on) }.padding(horizontal = 16.dp, vertical = 10.dp).testTag(tag),
         verticalAlignment = Alignment.CenterVertically,
@@ -383,7 +484,7 @@ private fun SwitchRow(title: String, hint: String, on: Boolean, tag: String, onC
             Text(hint, color = K.OnSurfaceVar, fontSize = 12.sp)
         }
         Spacer(Modifier.size(12.dp))
-        Switch(on, onChange, colors = SwitchDefaults.colors(checkedThumbColor = K.PrimarySoft, checkedTrackColor = K.PrimaryContainer))
+        Switch(on, onChange, colors = SwitchDefaults.colors(checkedThumbColor = K.OnPrimary, checkedTrackColor = K.Primary))
     }
 }
 
@@ -424,7 +525,7 @@ private fun HueStrip(hue: Float, onHue: (Float, Boolean) -> Unit) {
     }
 }
 
-/** What the chosen accent becomes in the interface: Play (the one filled button) and what is selected or on. */
+/** What the chosen accent becomes in the interface: the filled buttons, and what is selected or on. */
 @Composable
 private fun AccentTones() {
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).testTag("accent:tones"), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -432,14 +533,14 @@ private fun AccentTones() {
             Modifier.weight(1f).height(44.dp).clip(shape).background(bg), contentAlignment = Alignment.Center,
         ) { Text(label, color = fg, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1) }
         tone(stringResource(R.string.theme_tone_button), K.Primary, K.OnPrimary, RoundedCornerShape(topStart = 22.dp, bottomStart = 22.dp, topEnd = 8.dp, bottomEnd = 8.dp))
-        tone(stringResource(R.string.theme_tone_selected), K.PrimaryContainer, K.PrimarySoft, RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp, topEnd = 22.dp, bottomEnd = 22.dp))
+        tone(stringResource(R.string.theme_tone_selected), K.Primary, K.OnPrimary, RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp, topEnd = 22.dp, bottomEnd = 22.dp))
     }
 }
 
 
 /**
  * What Klipp's own files take on the phone and what is left: proxies, node caches, pre-rendered pieces, freeze frames
- * (images and their videos) and reversed clips – all made again when needed – with a warning when space runs low (a
+ * (images and their videos), reversed clips and ProRes clips' intermediates (counted as "other") – all made again when needed – with a warning when space runs low (a
  * proxy or a render that can't be written stops).
  */
 @Composable
@@ -453,7 +554,7 @@ private fun StorageSummary(ctx: android.content.Context) {
             fun dirSize(name: String) = java.io.File(ctx.filesDir, name).walkBottomUp().filter { it.isFile }.sumOf { it.length() }
             Use(
                 se.gendut.klipp.engine.Proxies.size(ctx), se.gendut.klipp.engine.NodeCache.size(ctx), se.gendut.klipp.engine.RenderCache.bytes(),
-                dirSize("holds") + dirSize("reversed"),
+                dirSize("holds") + dirSize("reversed") + dirSize("prores"),
                 runCatching { android.os.StatFs(ctx.filesDir.path).availableBytes }.getOrDefault(0L),
                 se.gendut.klipp.engine.McrawStore17u.bytes(ctx), // Klipp Lab: the MCRAW develops count in the total
             )
@@ -471,3 +572,35 @@ private fun StorageSummary(ctx: android.content.Context) {
 }
 
 private const val LOW_SPACE = 2_000_000_000L
+
+/** The MotionCam RAW develops (engine/McrawStore): their size and Clear – made again only by importing the .mcraw again. */
+@Composable
+private fun McrawStorageRow(ctx: android.content.Context) {
+    var size by remember { mutableStateOf(0L) }
+    androidx.compose.runtime.LaunchedEffect(se.gendut.klipp.engine.McrawStore17u.revision) {
+        size = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { se.gendut.klipp.engine.McrawStore17u.bytes(ctx) }
+    }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var ask by remember { mutableStateOf(false) }
+    Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(stringResource(R.string.mcraw_storage), color = K.OnSurface, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Text(stringResource(R.string.mcraw_storage_hint, size / 1e9), color = K.OnSurfaceVar, fontSize = 12.sp)
+        }
+        FlatTextButton(onClick = { ask = true }, modifier = Modifier.testTag("set:clearMcraw")) { Text(stringResource(R.string.settings_clear)) }
+    }
+    // (asked first: the develops projects use go too – their clips are offline until the .mcraw is imported again)
+    if (ask) androidx.compose.material3.AlertDialog(
+        onDismissRequest = { ask = false },
+        title = { Text(stringResource(R.string.mcraw_clear_title)) },
+        text = { Text(stringResource(R.string.mcraw_clear_text)) },
+        confirmButton = {
+            FlatTextButton(onClick = {
+                ask = false
+                scope.launch { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { se.gendut.klipp.engine.McrawStore17u.clearAll(ctx) }; size = 0 }
+            }, modifier = Modifier.testTag("set:clearMcraw:yes")) { Text(stringResource(R.string.settings_clear)) }
+        },
+        dismissButton = { FlatTextButton(onClick = { ask = false }) { Text(stringResource(R.string.app_cancel)) } },
+        containerColor = K.SurfaceHigh,
+    )
+}

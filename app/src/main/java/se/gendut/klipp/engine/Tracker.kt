@@ -7,6 +7,8 @@ import android.media.MediaCodecInfo
 import androidx.media3.inspector.MediaExtractorCompat
 import android.media.MediaFormat
 import android.net.Uri
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
@@ -51,6 +53,8 @@ object WindowTracker {
         onSample: (Sample) -> Unit = {},
         /** Only forward from [ref] (continue tracking after a correction). */
         forwardOnly: Boolean = false,
+        /** Follow a face ([faces], the setting, by default); corner pins follow surfaces, so always points. */
+        face: Boolean = faces,
     ): WindowTrack = coroutineScope {
         val file = Proxies.videoUri(uri)
         val total = (if (forwardOnly) hi - ref else hi - lo).coerceAtLeast(1e-3)
@@ -58,13 +62,24 @@ object WindowTracker {
         fun report() = onProgress(((done[0] + done[1]) / total).toFloat().coerceIn(0f, 1f))
         val fwdPool = Executors.newSingleThreadExecutor { r -> Thread(r, "track-forward").apply { isDaemon = true } }.asCoroutineDispatcher()
         val bwdPool = Executors.newSingleThreadExecutor { r -> Thread(r, "track-backward").apply { isDaemon = true } }.asCoroutineDispatcher()
-        try {
-            val fwd = async(fwdPool) { forward(context, file, ref, hi, win, onSample) { t -> done[0] = t - ref; report() } }
-            val bwd = async(bwdPool) { if (!forwardOnly && ref - lo > 0.02) backward(context, file, ref, lo, win, onSample) { t -> done[1] = ref - t; report() } else emptyList() }
+        // faces: MediaPipe where it runs (FaceLandmarks), else YuNet in the engine
+        if (face && withContext(fwdPool) { FaceLandmarks.available(context) }) try {
+            val fwd = async(fwdPool) { forwardFaces(context, file, ref, hi, win, onSample) { t -> done[0] = t - ref; report() } }
+            val bwd = async(bwdPool) { if (!forwardOnly && ref - lo > 0.02) backwardFaces(context, file, ref, lo, win, onSample) { t -> done[1] = ref - t; report() } else null }
             val f = fwd.await()
             val b = bwd.await()
             onProgress(1f)
-            withContext(Dispatchers.Default) { merge(b.asReversed() + f) }
+            return@coroutineScope withContext(Dispatchers.Default) { merge(faceSamples((b?.steps?.asReversed() ?: emptyList()) + f.steps, ref, f.w, f.h)) }
+        } finally {
+            fwdPool.close(); bwdPool.close()
+        }
+        try {
+            val fwd = async(fwdPool) { forward(context, file, ref, hi, win, face, onSample) { t -> done[0] = t - ref; report() } }
+            val bwd = async(bwdPool) { if (!forwardOnly && ref - lo > 0.02) backward(context, file, ref, lo, win, face, onSample) { t -> done[1] = ref - t; report() } else emptyList() }
+            val f = fwd.await()
+            val b = bwd.await()
+            onProgress(1f)
+            withContext(Dispatchers.Default) { merge(if (face) FaceSmooth.apply(b.asReversed() + f) else b.asReversed() + f) }
         } finally {
             fwdPool.close(); bwdPool.close()
         }
@@ -192,10 +207,37 @@ object WindowTracker {
     @Volatile var followSize = true
     val DENSITIES = floatArrayOf(1f, 2f, 4f)
 
-    /** A tracker in Rust (always closed). */
-    private class Native(w: Int, h: Int) : AutoCloseable {
-        val h = Engine.nativeTrackNew(w, h).also { if (it == 0L) error("the tracker could not be started"); Engine.nativeTrackDensity(it, density) }
-        override fun close() = Engine.nativeTrackFree(h)
+    /**
+     * What the window follows: points on the object (any object; the default), or a face – which keeps up with a head
+     * that turns, nods or looks away, where points slide off it. Faces are followed with MediaPipe's Face Landmarker
+     * ([FaceLandmarks], [FaceFollow]); where MediaPipe can't run, with YuNet in the engine (rust/src/face.rs, found anew
+     * in every frame). Saved in the settings.
+     */
+    var faces by androidx.compose.runtime.mutableStateOf(false)
+    /** YuNet's work size (long side): faces are large enough at this size, and detection costs follow the pixel count. */
+    private const val FACE_WORK = 320
+
+    /** A tracker in Rust (always closed): points, or faces ([face], for frames stored turned [rotation]). */
+    private class Native(w: Int, h: Int, val face: Boolean = false, rotation: Int = 0) : AutoCloseable {
+        val h = (if (face) Engine.nativeFaceNew(w, h, rotation) else Engine.nativeTrackNew(w, h).also { if (it != 0L) Engine.nativeTrackDensity(it, density) })
+            .also { if (it == 0L) error("the tracker could not be started") }
+        override fun close() = if (face) Engine.nativeFaceFree(h) else Engine.nativeTrackFree(h)
+        fun frame(buf: ByteBuffer, off: Int, rs: Int, ps: Int, w: Int, h: Int, reset: Boolean, roi: FloatArray, shape: Int): FloatArray? =
+            if (face) Engine.nativeFaceFrame(this.h, buf, off, rs, ps, w, h, reset, roi[0], roi[1], roi[2], roi[3])
+            else Engine.nativeTrackFrame(this.h, buf, off, rs, ps, w, h, reset, roi[0], roi[1], roi[2], roi[3], shape)
+    }
+
+    /** Work size for this tracker kind. */
+    private fun sizeFor(face: Boolean, w: Int, h: Int): Pair<Int, Int> =
+        if (!face) workSize(w, h)
+        else if (w >= h) FACE_WORK to (FACE_WORK.toDouble() * h / w).roundToInt().coerceAtLeast(16)
+        else (FACE_WORK.toDouble() * w / h).roundToInt().coerceAtLeast(16) to FACE_WORK
+
+    /** A face result (already in display orientation, the landmarks as points). */
+    private fun faceSample(t: Double, r: FloatArray?): Sample {
+        if (r == null || r.size < 5) return Sample(t, 0f, 0f, 1f, 0f)
+        val pts = if (r.size >= 16) r.copyOfRange(6, 16) else null
+        return Sample(t, r[0], r[1], r[2], r[4], pts, r[3])
     }
 
     private fun sample(t: Double, r: FloatArray?, rot: Int): Sample {
@@ -214,7 +256,7 @@ object WindowTracker {
         return Sample(t, dx, dy, r[2], r[4], pts, r[3])
     }
 
-    private suspend fun forward(context: Context, uri: Uri, ref: Double, hi: Double, win: Window, onSample: (Sample) -> Unit, progress: (Double) -> Unit): List<Sample> {
+    private suspend fun forward(context: Context, uri: Uri, ref: Double, hi: Double, win: Window, face: Boolean, onSample: (Sample) -> Unit, progress: (Double) -> Unit): List<Sample> {
         val v = open(context, uri)
         try {
             val out = ArrayList<Sample>()
@@ -224,13 +266,10 @@ object WindowTracker {
             try {
                 decode(v, ref, hi) { t, img ->
                     val p = img.planes[0]
-                    val tr = tracker ?: workSize(img.width, img.height).let { (w, h) -> Native(w, h) }.also { tracker = it }
+                    val tr = tracker ?: sizeFor(face, img.width, img.height).let { (w, h) -> Native(w, h, face, v.rotation) }.also { tracker = it }
                     val first = out.isEmpty()
-                    val r = hint.run {
-                        Engine.nativeTrackFrame(tr.h, p.buffer, p.buffer.position(), p.rowStride, p.pixelStride, img.width, img.height,
-                            first, roi[0], roi[1], roi[2], roi[3], win.shape)
-                    }
-                    out += sample(t, r, v.rotation).also(onSample)
+                    val r = hint.run { tr.frame(p.buffer, p.buffer.position(), p.rowStride, p.pixelStride, img.width, img.height, first, roi, win.shape) }
+                    out += (if (face) faceSample(t, r) else sample(t, r, v.rotation)).also(onSample)
                     progress(t)
                 }
             } finally {
@@ -246,7 +285,7 @@ object WindowTracker {
      * Backward: chunks of [CHUNK_SEC] are decoded forward, stored downscaled (luma only, ~130 kB per frame) and
      * tracked in reverse – the tracker sees the frames in reverse order, from the reference frame towards [lo].
      */
-    private suspend fun backward(context: Context, uri: Uri, ref: Double, lo: Double, win: Window, onSample: (Sample) -> Unit, progress: (Double) -> Unit): List<Sample> {
+    private suspend fun backward(context: Context, uri: Uri, ref: Double, lo: Double, win: Window, face: Boolean, onSample: (Sample) -> Unit, progress: (Double) -> Unit): List<Sample> {
         val v = open(context, uri)
         try {
             val out = ArrayList<Sample>()
@@ -265,19 +304,19 @@ object WindowTracker {
                     decode(v, start, end) { t, img ->
                         // the boundary frame already exists (previous chunk) – except the reference frame in the first chunk
                         if (t > end + 1e-3 || (!firstChunk && t >= end - 1e-3)) return@decode
-                        val (w, h) = size ?: workSize(img.width, img.height).also { size = it }
+                        val (w, h) = size ?: sizeFor(face, img.width, img.height).also { size = it }
                         frames += t to downscale(img, w, h)
                     }
                     if (frames.isEmpty()) break
                     val (w, h) = size!!
-                    val tr = tracker ?: Native(w, h).also { tracker = it }
+                    val tr = tracker ?: Native(w, h, face, v.rotation).also { tracker = it }
                     val buf = direct ?: ByteBuffer.allocateDirect(w * h).order(ByteOrder.nativeOrder()).also { direct = it }
                     for ((t, px) in frames.asReversed()) {
                         currentCoroutineContext().ensureActive()
                         buf.clear(); buf.put(px); buf.flip()
                         val first = out.isEmpty()
-                        val r = hint.run { Engine.nativeTrackFrame(tr.h, buf, 0, w, 1, w, h, first, roi[0], roi[1], roi[2], roi[3], win.shape) }
-                        out += sample(t, r, v.rotation).also(onSample)
+                        val r = hint.run { tr.frame(buf, 0, w, 1, w, h, first, roi, win.shape) }
+                        out += (if (face) faceSample(t, r) else sample(t, r, v.rotation)).also(onSample)
                         progress(t)
                     }
                     firstChunk = false
@@ -290,6 +329,124 @@ object WindowTracker {
             return out
         } finally {
             v.ex.release()
+        }
+    }
+
+    /** One direction of MediaPipe face following: per frame the chosen face (null: not found), in a [w]×[h] analysed frame. */
+    internal class FaceSteps(val w: Int, val h: Int, val steps: List<Pair<Double, FaceFollow.Obs?>>)
+
+    /** A live sample for the progress display: the face relative to the first one found in this direction. */
+    private class FaceLive(val w: Int, val h: Int) {
+        private var first: FaceFollow.Obs? = null
+        private var last: FaceFollow.Obs? = null
+        fun sample(t: Double, o: FaceFollow.Obs?): Sample {
+            if (o != null) { if (first == null) first = o; last = o }
+            val r = first ?: return Sample(t, 0f, 0f, 1f, 0f)
+            val c = last!!
+            return Sample(t, ((c.cx - r.cx) / w).toFloat(), ((c.cy - r.cy) / h).toFloat(), (c.size / r.size).toFloat(), if (o != null) 1f else 0f, c.pts, (c.angle - r.angle).toFloat())
+        }
+    }
+
+    private suspend fun forwardFaces(context: Context, uri: Uri, ref: Double, hi: Double, win: Window, onSample: (Sample) -> Unit, progress: (Double) -> Unit): FaceSteps {
+        val v = open(context, uri)
+        try {
+            val out = ArrayList<Pair<Double, FaceFollow.Obs?>>()
+            val hint = Perf.Hint(context, 6)
+            var tracker: MpFaceTracker? = null
+            var live: FaceLive? = null
+            try {
+                decode(v, ref, hi) { t, img ->
+                    val p = img.planes[0]
+                    val tr = tracker ?: FacePicture.workSize(img.width, img.height, v.rotation).let { (w, h) -> MpFaceTracker(context, w, h, win) }.also { tracker = it; live = FaceLive(it.w, it.h) }
+                    val pic = FacePicture(p.buffer, p.buffer.position(), p.rowStride, p.pixelStride, img.width, img.height, v.rotation, tr.w, tr.h)
+                    val o = hint.run { tr.frame(pic) }
+                    out += t to o
+                    onSample(live!!.sample(t, o))
+                    progress(t)
+                }
+            } finally {
+                tracker?.close()
+            }
+            val (w, h) = tracker?.let { it.w to it.h } ?: (1 to 1)
+            return FaceSteps(w, h, out)
+        } finally {
+            v.ex.release()
+        }
+    }
+
+    /**
+     * Backward, as [backward]: chunks are decoded forward, their luma stored at the analysed size (at most
+     * [FaceLandmarks.WORK] on the long side, ~0.9 MB a frame – so a chunk is about 30 frames) and followed in reverse.
+     */
+    private suspend fun backwardFaces(context: Context, uri: Uri, ref: Double, lo: Double, win: Window, onSample: (Sample) -> Unit, progress: (Double) -> Unit): FaceSteps {
+        val v = open(context, uri)
+        try {
+            val out = ArrayList<Pair<Double, FaceFollow.Obs?>>()
+            val hint = Perf.Hint(context, 6)
+            val chunk = (30.0 / frameRate(v.format)).coerceIn(0.25, CHUNK_SEC)
+            var tracker: MpFaceTracker? = null
+            var live: FaceLive? = null
+            var direct: ByteBuffer? = null
+            // stored size (buffer orientation) and analysed size (display orientation)
+            var store: Pair<Int, Int>? = null
+            var work: Pair<Int, Int>? = null
+            try {
+                var end = ref
+                var firstChunk = true
+                while (end > lo + 1e-3) {
+                    currentCoroutineContext().ensureActive()
+                    val start = (end - chunk).coerceAtLeast(lo)
+                    val frames = ArrayList<Pair<Double, ByteArray>>()
+                    decode(v, start, end) { t, img ->
+                        if (t > end + 1e-3 || (!firstChunk && t >= end - 1e-3)) return@decode
+                        val (sw, sh) = store ?: run {
+                            val k = minOf(1.0, FaceLandmarks.WORK.toDouble() / maxOf(img.width, img.height))
+                            ((img.width * k).roundToInt().coerceAtLeast(16) to (img.height * k).roundToInt().coerceAtLeast(16)).also {
+                                store = it; work = FacePicture.workSize(it.first, it.second, v.rotation)
+                            }
+                        }
+                        frames += t to downscale(img, sw, sh)
+                    }
+                    if (frames.isEmpty()) break
+                    val (sw, sh) = store!!
+                    val (w, h) = work!!
+                    val tr = tracker ?: MpFaceTracker(context, w, h, win).also { tracker = it; live = FaceLive(w, h) }
+                    val buf = direct ?: ByteBuffer.allocateDirect(sw * sh).order(ByteOrder.nativeOrder()).also { direct = it }
+                    for ((t, px) in frames.asReversed()) {
+                        currentCoroutineContext().ensureActive()
+                        buf.clear(); buf.put(px); buf.flip()
+                        val o = hint.run { tr.frame(FacePicture(buf, 0, sw, 1, sw, sh, v.rotation, w, h)) }
+                        out += t to o
+                        onSample(live!!.sample(t, o))
+                        progress(t)
+                    }
+                    firstChunk = false
+                    end = frames.first().first
+                    if (start <= lo + 1e-3) break
+                }
+            } finally {
+                tracker?.close()
+            }
+            val (w, h) = work ?: (1 to 1)
+            return FaceSteps(w, h, out)
+        } finally {
+            v.ex.release()
+        }
+    }
+
+    /**
+     * Face steps of both directions → samples for [merge]: the frames where the face was found, smoothed
+     * ([FaceFollow.smooth]) and relative to the face at the reference time [ref] (where the window was placed – it
+     * starts exactly where it is). Frames without the face are left out (the track interpolates over them).
+     */
+    internal fun faceSamples(steps: List<Pair<Double, FaceFollow.Obs?>>, ref: Double, w: Int, h: Int): List<Sample> {
+        val found = steps.filter { it.second != null }.sortedBy { it.first }
+            .fold(ArrayList<Pair<Double, FaceFollow.Obs?>>()) { acc, x -> if (acc.isEmpty() || x.first - acc.last().first > 1e-4) acc += x; acc }
+        if (found.isEmpty()) return steps.map { Sample(it.first, 0f, 0f, 1f, 0f) }.ifEmpty { listOf(Sample(ref, 0f, 0f, 1f, 0f)) }
+        val sm = FaceFollow.smooth(found.map { (t, o) -> FaceFollow.State(t, o!!.cx, o.cy, o.size, o.angle) })
+        val r = sm.minBy { abs(it.t - ref) }
+        return sm.mapIndexed { i, s ->
+            Sample(s.t, ((s.cx - r.cx) / w).toFloat(), ((s.cy - r.cy) / h).toFloat(), (s.size / r.size).toFloat(), 1f, found[i].second!!.pts, (s.angle - r.angle).toFloat())
         }
     }
 
@@ -326,8 +483,10 @@ object WindowTracker {
      * every frame, LK, RANSAC similarity – see track.rs `global_step`), chained from [lo]. The result is a track of the
      * frame center: offset (fraction of the frame), scale and rotation relative to the first frame.
      * Frames without an estimate (too little structure) reuse the previous motion for at most two frames, then no motion.
+     * With [flow], the same frames also give the motion of every part of the picture (dense optical flow, for motion
+     * blur, see [MotionFlow]); the caller closes the writer.
      */
-    suspend fun cameraPath(context: Context, uri: Uri, lo: Double, hi: Double, onProgress: (Float) -> Unit): WindowTrack {
+    suspend fun cameraPath(context: Context, uri: Uri, lo: Double, hi: Double, flow: ((rotation: Int) -> MotionFlow.Writer)? = null, onProgress: (Float) -> Unit): Pair<WindowTrack, MotionFlow.Writer?> {
         val pool = Executors.newSingleThreadExecutor { r -> Thread(r, "stabilization").apply { isDaemon = true } }.asCoroutineDispatcher()
         try {
             return withContext(pool) {
@@ -341,12 +500,22 @@ object WindowTracker {
                     var ca = 1.0; var cb = 0.0; var ctx = 0.0; var cty = 0.0
                     var lastM: FloatArray? = null
                     var misses = 0
+                    val writer = flow?.invoke(v.rotation)
+                    var flowH = 0L
+                    var flowT = 0.0
                     try {
                         decode(v, lo, hi) { t, img ->
                             val p = img.planes[0]
                             val (w, h) = size ?: workSize(img.width, img.height).also { size = it }
                             val tr = tracker ?: Native(w, h).also { tracker = it }
                             val r = hint.run { Engine.nativeMotionFrame(tr.h, p.buffer, p.buffer.position(), p.rowStride, p.pixelStride, img.width, img.height) }
+                            if (writer != null) {
+                                if (flowH == 0L) flowH = Engine.nativeFlowNew(w, h).also { if (it == 0L) error("the motion analysis could not be started") }
+                                // (the response is the previous frame's: its velocity needs the frame after it)
+                                val g = hint.run { Engine.nativeFlowFrame(flowH, p.buffer, p.buffer.position(), p.rowStride, p.pixelStride, img.width, img.height) }
+                                if (g != null && g.isNotEmpty()) writer.add(flowT, g, w, h)
+                                flowT = t
+                            }
                             var q = 1f
                             if (out.isNotEmpty()) {
                                 val m = r?.takeIf { it.size >= 6 }?.also { lastM = it; misses = 0 } ?: run { q = 0f; if (++misses <= 2) lastM else null }
@@ -365,10 +534,12 @@ object WindowTracker {
                             out += Sample(t, dx, dy, kotlin.math.hypot(ca, cb).toFloat(), q, null, kotlin.math.atan2(cb, ca).toFloat())
                             onProgress(((t - lo) / (hi - lo).coerceAtLeast(1e-3)).toFloat().coerceIn(0f, 1f))
                         }
+                        if (flowH != 0L) Engine.nativeFlowFinish(flowH)?.let { g -> size?.let { (w, h) -> writer?.add(flowT, g, w, h) } }
                     } finally {
                         tracker?.close()
+                        if (flowH != 0L) Engine.nativeFlowFree(flowH)
                     }
-                    merge(out)
+                    merge(out) to writer
                 } finally {
                     v.ex.release()
                 }
@@ -427,3 +598,34 @@ class TrackCloud(samples: List<WindowTracker.Sample>) {
     }
 }
 
+/**
+ * YuNet face samples (the fallback where MediaPipe can't run; MediaPipe's are smoothed by [FaceFollow.smooth]) before
+ * they become a track (pure, testable): frames where the face wasn't found are left out (the
+ * track interpolates over them), and the detector's frame-to-frame jitter is smoothed – position and turn lightly,
+ * size more (a face box's size wobbles a few per cent from frame to frame).
+ */
+object FaceSmooth {
+    const val SIGMA_POS = 1.5f
+    const val SIGMA_SIZE = 4f
+
+    fun apply(samples: List<WindowTracker.Sample>): List<WindowTracker.Sample> {
+        val s = samples.sortedBy { it.t }.filter { it.q > 0f }
+        if (s.size < 3) return if (s.isEmpty()) samples else s
+        val dx = gauss(FloatArray(s.size) { s[it].dx }, SIGMA_POS)
+        val dy = gauss(FloatArray(s.size) { s[it].dy }, SIGMA_POS)
+        val sc = gauss(FloatArray(s.size) { s[it].s }, SIGMA_SIZE)
+        val r = gauss(FloatArray(s.size) { s[it].rot }, SIGMA_POS)
+        return s.mapIndexed { i, x -> WindowTracker.Sample(x.t, dx[i], dy[i], sc[i], x.q, x.pts, r[i]) }
+    }
+
+    /** Gaussian over the sample index, renormalized at the ends. */
+    fun gauss(v: FloatArray, sigma: Float): FloatArray {
+        val k = (sigma * 3).toInt().coerceAtLeast(1)
+        val w = FloatArray(2 * k + 1) { val d = (it - k).toFloat(); kotlin.math.exp(-d * d / (2 * sigma * sigma)) }
+        return FloatArray(v.size) { i ->
+            var a = 0f; var n = 0f
+            for (j in -k..k) { val x = i + j; if (x in v.indices) { a += v[x] * w[j + k]; n += w[j + k] } }
+            a / n
+        }
+    }
+}

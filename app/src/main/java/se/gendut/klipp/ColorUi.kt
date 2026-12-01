@@ -29,7 +29,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -80,17 +79,19 @@ fun ConnectedToggleGroup(
     modifier: Modifier = Modifier,
     height: Dp = 44.dp,
     tag: (Int) -> String? = { null },
+    /** An icon before each label (optional). */
+    icons: List<ImageVector?> = emptyList(),
 ) {
     Row(modifier.height(height), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
         for ((i, label) in items.withIndex()) {
             ConnectedItem(label, i == selected, first = i == 0, last = i == items.lastIndex, height = height,
-                modifier = Modifier.weight(1f).let { m -> tag(i)?.let { m.testTag(it) } ?: m }) { onSelect(i) }
+                modifier = Modifier.weight(1f).let { m -> tag(i)?.let { m.testTag(it) } ?: m }, icon = icons.getOrNull(i)) { onSelect(i) }
         }
     }
 }
 
 @Composable
-private fun ConnectedItem(label: String, selected: Boolean, first: Boolean, last: Boolean, height: Dp, modifier: Modifier, onClick: () -> Unit) {
+private fun ConnectedItem(label: String, selected: Boolean, first: Boolean, last: Boolean, height: Dp, modifier: Modifier, icon: ImageVector? = null, onClick: () -> Unit) {
     val haptics = rememberHaptics()
     val src = remember { MutableInteractionSource() }
     val pressed by src.collectIsPressedAsState()
@@ -117,13 +118,16 @@ private fun ConnectedItem(label: String, selected: Boolean, first: Boolean, last
             .semantics { this.selected = selected },
         contentAlignment = Alignment.Center,
     ) {
-        // a long name shrinks to its segment on a narrow phone before it is cut
-        androidx.compose.foundation.text.BasicText(
-            label, color = { fg }, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            style = androidx.compose.ui.text.TextStyle(fontSize = 14.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium),
-            autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 10.sp, maxFontSize = 14.sp, stepSize = 0.5.sp),
-            modifier = Modifier.padding(horizontal = 6.dp),
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (icon != null) androidx.compose.material3.Icon(icon, null, tint = fg, modifier = Modifier.padding(start = 6.dp).size(18.dp))
+            // a long name shrinks to its segment on a narrow phone before it is cut
+            androidx.compose.foundation.text.BasicText(
+                label, color = { fg }, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = androidx.compose.ui.text.TextStyle(fontSize = 14.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium, fontFamily = Type.Plain),
+                autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 10.sp, maxFontSize = 14.sp, stepSize = 0.5.sp),
+                modifier = Modifier.padding(horizontal = 6.dp),
+            )
+        }
     }
 }
 
@@ -146,12 +150,13 @@ fun ToolTabs(tabs: List<ToolTab>, selected: Int, onSelect: (Int) -> Unit, modifi
         val w = ind + (kotlin.math.abs(pos.velocity) * 5f).coerceAtMost(22f).dp
         Box(
             Modifier.offset(x = cell * pos.value + (cell - w) / 2).width(w).height(32.dp)
-                .clip(CircleShape).background(K.PrimaryContainer)
+                .clip(CircleShape).background(K.Primary)
         )
         Row(Modifier.fillMaxWidth()) {
             for ((i, t) in tabs.withIndex()) {
                 val on = i == selected
-                val fg by animateColorAsState(if (on) K.PrimarySoft else K.OnSurfaceVar, label = "tf")
+                val fg by animateColorAsState(if (on) K.OnPrimary else K.OnSurfaceVar, label = "tf")
+                val name by animateColorAsState(if (on) K.Primary else K.OnSurfaceVar, label = "tn")
                 Column(
                     Modifier.weight(1f).clip(RoundedCornerShape(16.dp))
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, role = Role.Tab) {
@@ -162,13 +167,13 @@ fun ToolTabs(tabs: List<ToolTab>, selected: Int, onSelect: (Int) -> Unit, modifi
                 ) {
                     Box(Modifier.height(32.dp).width(ind), contentAlignment = Alignment.Center) {
                         Icon(t.icon, t.label, tint = fg, modifier = Modifier.size(22.dp))
-                        if (t.marked) Box(Modifier.align(Alignment.TopEnd).padding(top = 3.dp, end = 10.dp).size(7.dp).clip(CircleShape).background(K.Primary))
+                        if (t.marked) Box(Modifier.align(Alignment.TopEnd).padding(top = 3.dp, end = 10.dp).size(7.dp).clip(CircleShape).background(if (on) K.OnPrimary else K.Primary))
                     }
                     Spacer(Modifier.height(4.dp))
                     // a long name (e.g. Qualifier) shrinks to its cell on a narrow phone instead of running into the next one
                     androidx.compose.foundation.text.BasicText(
-                        t.label, color = { fg }, maxLines = 1,
-                        style = androidx.compose.ui.text.TextStyle(fontSize = 11.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium),
+                        t.label, color = { name }, maxLines = 1,
+                        style = androidx.compose.ui.text.TextStyle(fontSize = 11.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium, fontFamily = Type.Plain),
                         autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 8.sp, maxFontSize = 11.sp, stepSize = 0.5.sp),
                         modifier = Modifier.padding(horizontal = 2.dp),
                     )
@@ -189,7 +194,7 @@ fun PanelCard(
     Column(modifier.fillMaxWidth().padding(horizontal = 12.dp).clip(RoundedCornerShape(28.dp)).background(K.Surface).padding(vertical = 10.dp)) {
         if (title != null || trailing != null) {
             Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 10.dp, bottom = 4.dp).heightIn(min = 36.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(title.orEmpty(), color = K.OnSurface, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text(title.orEmpty(), color = K.OnSurface, fontSize = 22.sp, lineHeight = 28.sp, fontFamily = Type.Heavy, modifier = Modifier.weight(1f))
                 trailing?.invoke()
             }
         }
@@ -238,8 +243,8 @@ fun ToggleChip(label: String, on: Boolean, onClick: () -> Unit, modifier: Modifi
     val src = remember { MutableInteractionSource() }
     val pressed by src.collectIsPressedAsState()
     val r by animateDpAsState(if (pressed) 6.dp else if (on) 22.dp else 12.dp, cornerSpring(), label = "tc")
-    val bg by animateColorAsState(if (on) K.PrimaryContainer else K.SurfaceHigh, label = "tcb")
-    val fg by animateColorAsState(if (on) K.PrimarySoft else K.OnSurface, label = "tcf")
+    val bg by animateColorAsState(if (on) K.Primary else K.SurfaceHigh, label = "tcb")
+    val fg by animateColorAsState(if (on) K.OnPrimary else K.OnSurface, label = "tcf")
     Row(
         modifier.height(44.dp).clip(RoundedCornerShape(r)).background(bg)
             .combinedClickable(interactionSource = src, indication = null, role = Role.Checkbox,
@@ -267,8 +272,8 @@ fun PillButton(label: String, onClick: () -> Unit, modifier: Modifier = Modifier
     val src = remember { MutableInteractionSource() }
     val pressed by src.collectIsPressedAsState()
     val r by animateDpAsState(if (pressed) 10.dp else 22.dp, cornerSpring(), label = "pb")
-    val bg by animateColorAsState(if (on) K.PrimaryContainer else if (filled) K.SurfaceHighest else K.SurfaceHigh, label = "pbb")
-    val fg by animateColorAsState(if (!enabled) K.OnSurfaceVar.copy(alpha = 0.5f) else if (on) K.PrimarySoft else K.OnSurface, label = "pbf")
+    val bg by animateColorAsState(if (on) K.Primary else if (filled) K.SurfaceHighest else K.SurfaceHigh, label = "pbb")
+    val fg by animateColorAsState(if (!enabled) K.OnSurfaceVar.copy(alpha = 0.5f) else if (on) K.OnPrimary else K.OnSurface, label = "pbf")
     Row(
         modifier.height(44.dp).clip(RoundedCornerShape(r)).background(bg)
             .clickable(enabled = enabled, interactionSource = src, indication = null, role = Role.Button) { haptics.tick(); onClick() }
@@ -282,13 +287,22 @@ fun PillButton(label: String, onClick: () -> Unit, modifier: Modifier = Modifier
         // a long label shrinks to the room it has on a narrow phone before it is cut
         androidx.compose.foundation.text.BasicText(
             label, color = { fg }, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            style = androidx.compose.ui.text.TextStyle(fontSize = 14.sp, fontWeight = if (filled || on) FontWeight.Bold else FontWeight.SemiBold),
+            style = androidx.compose.ui.text.TextStyle(fontSize = 14.sp, fontWeight = if (filled || on) FontWeight.Bold else FontWeight.SemiBold, fontFamily = Type.Plain),
             autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 11.sp, maxFontSize = 14.sp, stepSize = 0.5.sp),
         )
     }
 }
 
-/** A dialog's text button: light text – the accent is kept for Play and for what is switched on. */
+/** A dialog's main action (Export, Create): filled with the accent – the one thing the dialog is there for. */
+@Composable
+fun AccentButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, content: @Composable RowScope.() -> Unit) =
+    androidx.compose.material3.Button(
+        onClick, modifier, enabled,
+        colors = ButtonDefaults.buttonColors(containerColor = K.Primary, contentColor = K.OnPrimary, disabledContainerColor = K.SurfaceHighest, disabledContentColor = K.Outline),
+        content = content,
+    )
+
+/** A dialog's text button: light text – the accent is kept for the main action and for what is switched on. */
 @Composable
 fun FlatTextButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, content: @Composable RowScope.() -> Unit) =
     TextButton(onClick, modifier, enabled, colors = ButtonDefaults.textButtonColors(contentColor = K.OnSurface, disabledContentColor = K.Outline), content = content)

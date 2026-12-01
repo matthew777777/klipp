@@ -49,11 +49,12 @@ fun McrawRawSection17u(gs: GradeState, clips: List<ColorClip>, current: ColorCli
     // (a .CRAW goes through the same develop: Cinematic RAW Studio's)
     val craw = i.name.endsWith(".craw", ignoreCase = true)
     // (and a folder of DNG frames: PhotonCamera's raw video, CinemaDNG)
-    val dng = !craw && !i.name.endsWith(".mcraw", ignoreCase = true)
-    val title = if (craw) "Cinematic RAW" else if (dng) "DNG RAW" else "MotionCam RAW"
+    val rraw = se.gendut.klipp.engine.Rraw17u.isRraw(i.name)
+    val dng = !craw && !rraw && !i.name.endsWith(".mcraw", ignoreCase = true)
+    val title = if (craw) "Cinematic RAW" else if (dng) "DNG RAW" else if (rraw) "Rawr RAW" else "MotionCam RAW"
     Text(title, color = K.OnSurfaceVar, fontSize = 13.sp, fontWeight = FontWeight.Bold,
         modifier = Modifier.help17u(title, Help17uText.RAW + "\n\n" + Help17uText.DEVELOP).padding(start = 16.dp, top = 16.dp, bottom = 2.dp))
-    Text("Developed from ${i.name} at EI ${i.ei}${if (i.auto) " (Auto)" else ""} into ${OpenDrt.Input.of(i.out).label}. A change here develops the ${if (craw) ".CRAW" else if (dng) "DNG frames" else ".mcraw"} " +
+    Text("Developed from ${i.name} at EI ${i.ei}${if (i.auto) " (Auto)" else ""} into ${OpenDrt.Input.of(i.out).label}. A change here develops the ${if (craw) ".CRAW" else if (dng) "DNG frames" else if (rraw) ".rraw" else ".mcraw"} " +
         "again in the background; the clip switches when it is done and keeps its grade.",
         color = K.OnSurfaceVar, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
     Text("Develop at EI", color = K.OnSurfaceVar, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.help17u("Develop at EI", Help17uText.EI).padding(start = 16.dp, top = 6.dp, bottom = 4.dp))
@@ -174,7 +175,7 @@ fun mcrawHlgGrades17u(ctx: android.content.Context, clips: List<Pair<Long, andro
         // a whole film renders the picture itself: OpenDRT after it is left out (ClipGrade.afterFilm) - adding one
         // would only stack a new OpenDRT node at every HDR export
         if (g.nodes.any { it.film?.effectsOnly == false && !it.isNeutral }) continue
-        // with SDR grades going into HLG (ExportSettings.sdrHlg) a clip graded with a LUT keeps its LUT as its rendering:
+        // SDR grades go into HLG converted (BT.2408, Klipp's rule): a clip graded with a LUT keeps its LUT as its rendering:
         // OpenDRT after a log → Rec.709 LUT would convert twice
         if (keepLuts && g.nodes.any { it.lut != null && !it.isNeutral }) continue
         val last = g.chain.lastOrNull { !it.isNeutral }

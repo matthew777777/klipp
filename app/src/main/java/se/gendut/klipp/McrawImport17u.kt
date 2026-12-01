@@ -29,7 +29,7 @@ suspend fun importMcraw17u(ctx: Context, picked: List<Uri>,
     }
     // a DNG folder (PhotonCamera's raw video, CinemaDNG) is developed like a .mcraw
     val dngSeq = withContext(Dispatchers.IO) { picked.map { se.gendut.klipp.engine.DngSeq17u.isSeq(ctx, it) } }
-    if (names.none { it.endsWith(".mcraw", ignoreCase = true) } && gpuCraw.none { it } && dngSeq.none { it }) { onEach?.invoke(picked); return picked }
+    if (names.none { isRawFile17u(it) } && gpuCraw.none { it } && dngSeq.none { it }) { onEach?.invoke(picked); return picked }
     // proxies wait while the develops run (they share the reads, the GPU and the encoder)
     val store = se.gendut.klipp.engine.McrawStore17u
     store.importing = true
@@ -55,7 +55,7 @@ private suspend fun importAll(ctx: Context, picked: List<Uri>, names: List<Strin
     // Klipp Lab: every RAW clip goes on the timeline at once as a placeholder (its middle frame, its length, silent
     // sound), and each develop takes its placeholder's place when ready - the editor is usable from the first second,
     // as in Unmcrawesome. (When a placeholder can't be made - a .CRAW, an odd file - the import goes as before.)
-    val raw = picked.indices.filter { names[it].endsWith(".mcraw", ignoreCase = true) || dngSeq[it] }
+    val raw = picked.indices.filter { isRawFile17u(names[it]) || dngSeq[it] }
     if (onEach != null && raw.isNotEmpty() && gpuCraw.none { it }) {
         status("Preparing ${raw.size} RAW clip${if (raw.size == 1) "" else "s"}…")
         val ph = withContext(Dispatchers.IO) {
@@ -102,7 +102,7 @@ private suspend fun importAll(ctx: Context, picked: List<Uri>, names: List<Strin
     for ((i, u) in picked.withIndex()) {
         val name = names[i]
         val isCraw = gpuCraw[i]
-        if (!name.endsWith(".mcraw", ignoreCase = true) && !isCraw && !dngSeq[i]) { out += u; pending += u; continue }
+        if (!isRawFile17u(name) && !isCraw && !dngSeq[i]) { out += u; pending += u; continue }
         val left = picked.size - i
         val outKey = if (isCraw && craw != null) craw.log.key else McrawFolder17u.out(ctx)
         val ei = if (isCraw && craw != null) craw.ei else McrawFolder17u.ei(ctx)
@@ -135,3 +135,6 @@ private suspend fun importAll(ctx: Context, picked: List<Uri>, names: List<Strin
     flush()
     return out
 }
+
+/** Klipp Lab: a file developed like MotionCam RAW - a .mcraw, or Rawr's RAW video (.rraw, Rawr 17U fork). */
+fun isRawFile17u(name: String) = name.endsWith(".mcraw", ignoreCase = true) || se.gendut.klipp.engine.Rraw17u.isRraw(name)

@@ -45,8 +45,8 @@ android {
         applicationId = "se.gendut.klipp"
         minSdk = 29
         targetSdk = 36
-        versionCode = 101
-        versionName = "0.21.0-beta.1"
+        versionCode = 114
+        versionName = "0.23.0-alpha.5"
         ndk { abiFilters += "arm64-v8a" }
         // speech recognition is always built optimized (the debug build's -O0 would be tens of times slower)
         externalNativeBuild { cmake { arguments += listOf("-DCMAKE_BUILD_TYPE=Release", "-DANDROID_STL=c++_shared") } }
@@ -103,7 +103,7 @@ android {
         create("designTest") {
             initWith(getByName("release"))
             applicationIdSuffix = ".designtest"
-            versionNameSuffix = "-designtest.207"
+            versionNameSuffix = "-designtest.350"
             // the export's test points (the copy's latch, a refused foreground start, the time limit): this build only
             buildConfigField("boolean", "TEST_HOOKS", "true")
             manifestPlaceholders["appLabel"] = "Klipp test"
@@ -113,7 +113,7 @@ android {
     // Klipp Lab (fork utalpt/klipp, branch xiaomi-17u): its own app id and name, installed beside Klipp. The version is
     // Klipp's plus the fork's release number N: versionName <Klipp's>-17u.N, versionCode <Klipp's> * 100 + N (as in Rawr
     // 17U). Kept in this one block so Klipp's own lines merge unchanged.
-    val klipp17u = 2
+    val klipp17u = 1
     defaultConfig {
         applicationId = "x17u.klipp.editor"
         versionCode = versionCode!! * 100 + klipp17u
@@ -167,6 +167,11 @@ dependencies {
     implementation("androidx.media3:media3-ui-compose:$media3")
     // MediaExtractorCompat: the tracker reads the file with the same extractors (and timestamps) as playback
     implementation("androidx.media3:media3-inspector:$media3")
+    // on-device models (exact word edges): ONNX Runtime, MIT
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
+    // face following: MediaPipe Face Landmarker (Apache-2.0). Without Google's usage logging: its transport libraries
+    // are left out, and the task runner's stats logger is replaced by MediaPipe's own no-op one (NoTaskStats below)
+    implementation("com.google.mediapipe:tasks-vision:1.2.3") { exclude(group = "com.google.android.datatransport") }
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
 
     testImplementation(bom)
@@ -203,6 +208,33 @@ abstract class LicenseAssets : DefaultTask() {
     }
 }
 val licenseAssets = tasks.register<LicenseAssets>("licenseAssets") { licenses.set(rootProject.layout.projectDirectory.dir("LICENSES")) }
+
+/**
+ * MediaPipe Tasks sends usage statistics (the app's id and version, the task, its running times) to Google through the
+ * Firebase transport libraries, from TasksStatsLoggerFactory.create. Klipp sends nothing: that call is rewritten in the
+ * bytecode to MediaPipe's own TasksStatsDummyLogger.create (same arguments; every method a no-op), and the transport
+ * libraries are not in the app at all (excluded in the dependencies above).
+ */
+abstract class NoTaskStats : com.android.build.api.instrumentation.AsmClassVisitorFactory<com.android.build.api.instrumentation.InstrumentationParameters.None> {
+    override fun isInstrumentable(classData: com.android.build.api.instrumentation.ClassData) =
+        classData.className == "com.google.mediapipe.tasks.core.logging.TasksStatsLoggerFactory"
+    override fun createClassVisitor(classContext: com.android.build.api.instrumentation.ClassContext, nextClassVisitor: org.objectweb.asm.ClassVisitor) =
+        object : org.objectweb.asm.ClassVisitor(org.objectweb.asm.Opcodes.ASM9, nextClassVisitor) {
+            override fun visitMethod(access: Int, name: String?, descriptor: String?, signature: String?, exceptions: Array<out String>?): org.objectweb.asm.MethodVisitor =
+                object : org.objectweb.asm.MethodVisitor(org.objectweb.asm.Opcodes.ASM9, super.visitMethod(access, name, descriptor, signature, exceptions)) {
+                    override fun visitMethodInsn(opcode: Int, owner: String?, name: String?, descriptor: String?, isInterface: Boolean) {
+                        val pkg = "com/google/mediapipe/tasks/core/logging/"
+                        if (opcode == org.objectweb.asm.Opcodes.INVOKESTATIC && owner == pkg + "TasksStatsProtoLogger" && name == "create")
+                            super.visitMethodInsn(opcode, pkg + "TasksStatsDummyLogger", name, descriptor!!.replace("TasksStatsProtoLogger;", "TasksStatsDummyLogger;"), isInterface)
+                        else super.visitMethodInsn(opcode, owner, name, descriptor, isInterface)
+                    }
+                }
+        }
+}
+
 androidComponents {
-    onVariants { variant -> variant.sources.assets?.addGeneratedSourceDirectory(licenseAssets, LicenseAssets::output) }
+    onVariants { variant ->
+        variant.sources.assets?.addGeneratedSourceDirectory(licenseAssets, LicenseAssets::output)
+        variant.instrumentation.transformClassesWith(NoTaskStats::class.java, com.android.build.api.instrumentation.InstrumentationScope.ALL) {}
+    }
 }

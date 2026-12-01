@@ -9,6 +9,66 @@ The fork's priority: log video, above all from George's camera mods for the Xiao
 other log profiles, HLG out); their Dolby Vision video next. All while staying a general video editor for any phone
 and any footage.
 
+## 0.23.0-alpha.5-17u.1
+
+Based on Klipp 0.23.0-alpha.5. Everything below was tested on a Xiaomi 17 Ultra.
+
+RAW video
+- Rawr RAW (.rraw, recorded by the Rawr 17U fork): opens directly, no converting to CinemaDNG first, and develops on
+  the GPU with Klipp Lab's own develop (the one .mcraw clips go through) - the file's colour matrices and CFA, each
+  frame's own black, white and white balance, the turn the phone was held at, and the sound recorded in the file. The
+  frames are lossless JPEG tiles, decoded with the LJ92 decoder the Rawr 17U fork uses (TinyDNG's, Syoyo Fujita and
+  contributors, MIT - third_party/lj92).
+- Import › RAW: one tab for every RAW video instead of the separate MotionCam RAW and Cinematic RAW tabs - .rraw
+  (Rawr), .mcraw (MotionCam), .CRAW (Cinematic RAW Studio) and DNG clips, from any number of folders: "Add source"
+  adds one, × removes it (the old tabs' folders are its first sources). Each card has a coloured badge saying which
+  kind it is (RAWR, MCRAW, CRAW, DNG), and the kind chips show one kind at a time.
+- DNG clips: a source can be the folder a camera app (PhotonCamera) records into - each clip folder in it (its DNGs
+  loose or in a .dng subfolder, the sound file beside them) is one card, so one source covers every recording, the
+  new ones included. PhotonCamera's ZIP container (the frames in dng.zip) works the same way: the DNGs are read straight
+  from the ZIP, without unpacking it.
+
+Import
+- Sort (Newest, Oldest, Name, Longest, Largest) for the video lists and the RAW tab, kept between visits.
+- Pictures: a chip beside RAW with the phone's photos, to add as media (Klipp's pictures as media).
+- The lists are read again on coming back to the app (a clip just recorded) and on a pull down.
+- Delete: a red bin beside Clear deletes the picked files from the phone, after asking - a gallery video through
+  Android's own confirmation, a RAW file or DNG clip through its source's folder (a source added before this may only
+  read: Klipp asks to pick that folder again, then deletes).
+- CineForm (GoPro's CFHD, in MOV, YUV 4:2:2): imported through Klipp's ProRes conversion, with FFmpeg's CineForm
+  decoder added to that library.
+- While RAW clips develop in the background, their progress shows at the bottom of the picker, so more clips can be
+  picked meanwhile.
+
+Editing
+- Fades: 3 s and 5 s in Properties › Fade in / Fade out, and a fade can be up to 6 s long. New fade type "Cinema
+  (night falls)": the colour drains and cools first, then the picture goes to black, the darks before the highlights.
+- Picture › Position › Presets: Zoom in / Zoom out, Punch-in, Shake and Clear, as ordinary keyframes on Scale and
+  Position (still editable).
+- Project settings › Matte (bars): black bars of a cinema shape (1.85 to 2.76) over the whole picture, the frame
+  keeping its size; titles and captions stay on top. Reveal at the playhead: the bars open, or close in, over 1-5 s.
+- Monitor: a clip exactly as wide as the frame (Fill on a cinema format, a 16:9 clip in 2.39) no longer moves sideways
+  when dragged, so no black bars show at the sides; it still moves up and down to its edges.
+
+From Klipp 0.22.0 to 0.23.0-alpha.5 by Flabbjaxaren, merged
+- Simple mode, the magnetic timeline with transitions and captions on it, Close gap, Add / Delete track.
+- Color page: the play loops on the clip, a scrub strip with thumbnails, the monitor's own height.
+- Export folder ("Save to"), up to 6 video tracks, per-pixel motion blur, Follow person, pictures as media and the
+  media panel's filters and list, DJI D-Log / D-Log2, ProRes import, rendered noise reduction and speech enhance, and
+  many fixes. Our two pull requests are in it (MotionCam rotation, #14; OpenDRT after a film, #15).
+- Klipp Lab keeps its own RAW pipeline and picker. HLG now follows Klipp's rule: a clip that doesn't end in OpenDRT
+  (a LUT grade) is converted from SDR (BT.2408) on its own - no option to set; a MotionCam clip with a LUT no longer
+  gets an OpenDRT added after it.
+
+Fixes after the merge
+- ProRes import works: Klipp's ProRes library (a minimal FFmpeg) wasn't built into Klipp Lab, so ProRes files
+  couldn't be imported.
+- A ProRes or CineForm clip opened from the media panel while it is still being converted no longer hides the undo /
+  redo buttons and the dock with nothing shown instead; a message says it opens when it's ready.
+- Project settings: Fill the frame / Fit inside work again, and are offered on any project.
+- Export › File date › First clip writes the first clip's recording time (a Dolby Vision export came out dated now).
+- Color page: the fork's thin timeline scrub bar is gone - Klipp's scrub strip does its job.
+
 ## 0.21.0-beta.1-17u.2
 
 Based on Klipp 0.21.0-beta.1, with fixes ported from Klipp 0.22.0 (below).

@@ -14,6 +14,7 @@ import androidx.compose.ui.unit.dp
 import com.github.takahirom.roborazzi.captureRoboImage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -23,7 +24,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
-/** The touch gestures: knife swipe, drag-out delete, edge trims, long-press lift, slim lanes, scrub speeds, timecodes. */
+/** The touch gestures: knife swipe (and taking it back), no drag-out delete, edge trims, long-press lift, slim lanes, scrub speeds, timecodes. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [35], qualifiers = "sv-w411dp-h891dp-xxhdpi")
@@ -61,6 +62,36 @@ class GesturesTest {
         assertEquals("only that clip is cut", 5, st.clips.count { it.track == 2 })
     }
 
+    @Test fun aSwipeDownTakenBackBeforeLettingGoCutsNothing() {
+        val st = EditorState()
+        timeline(st)
+        val n = st.clips.size
+        // the second A003 (13–22 s on V1): swiped down at 18 s, then back up to where it went down, and let go
+        rule.onNodeWithTag("timeline").performTouchInput {
+            val from = pt(18f, v1 - 10f)
+            down(from)
+            for (i in 1..4) moveTo(Offset(from.x, from.y + 12f * density * i))
+            for (i in 3 downTo 0) moveTo(Offset(from.x, from.y + 12f * density * i))
+            up()
+        }
+        rule.waitForIdle()
+        assertEquals("not cut", n, st.clips.size)
+        assertEquals(0, st.undoCount)
+        // down, back up, and down again: it cuts
+        rule.onNodeWithTag("timeline").performTouchInput {
+            val from = pt(18f, v1 - 10f)
+            down(from)
+            for (i in 1..4) moveTo(Offset(from.x, from.y + 12f * density * i))
+            for (i in 3 downTo 0) moveTo(Offset(from.x, from.y + 12f * density * i))
+            for (i in 1..4) moveTo(Offset(from.x, from.y + 12f * density * i))
+            up()
+        }
+        rule.waitForIdle()
+        val parts = st.clips.filter { it.track == 2 && it.name == "A003_intervju" && it.start >= 13f }.sortedBy { it.start }
+        assertEquals(2, parts.size)
+        assertEquals(18f, parts[1].start, 0.05f)
+    }
+
     @Test fun slowVerticalDragStillMovesBetweenTracks() {
         val st = EditorState()
         timeline(st)
@@ -77,24 +108,22 @@ class GesturesTest {
         assertEquals(1, st.clips.count { it.name == "B-roll_hamn" })
     }
 
-    @Test fun draggingAClipOutOfTheTimelineDeletesIt() {
+    @Test fun draggingAClipUpOutOfTheTimelineDeletesNothing() {
         val st = EditorState()
         timeline(st)
+        val n = st.clips.size
         rule.onNodeWithTag("timeline").performTouchInput {
             val from = pt(10.5f, v1)
             down(from)
             advanceEventTime(250)
-            // up past the ruler (above the tracks)
+            // up past the ruler (above the tracks), and flung up hard
             for (i in 1..14) moveTo(Offset(from.x, from.y - (v1 + 40f) * density * i / 14))
+            up()
         }
         rule.waitForIdle()
-        rule.onNodeWithTag("releaseToDelete").assertExists()
-        rule.onRoot().captureRoboImage("$dir/40_slapp_for_att_radera.png")
-        rule.onNodeWithTag("timeline").performTouchInput { up() }
-        rule.waitForIdle()
-        assertNull("B-roll deleted", st.clips.firstOrNull { it.id == 2L })
-        // ripple: the clip after it moved in
-        assertEquals(8f, st.clips.first { it.id == 3L }.start, 0.01f)
+        // (taken up, a clip goes to a track over the others – deleting is the Delete button)
+        assertNotNull("B-roll kept", st.clips.firstOrNull { it.id == 2L })
+        assertEquals(n, st.clips.size)
     }
 
     @Test fun anyEdgeTrimsWithoutSelectingFirst() {

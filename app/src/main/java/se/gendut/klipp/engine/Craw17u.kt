@@ -25,16 +25,17 @@ internal interface RawLib {
         fun of(ctx: Context, uri: Uri): RawLib = when {
             DngSeq17u.isSeq(ctx, uri) -> DngSeq17u
             isCraw(ctx, uri) -> Craw17u
+            // Klipp Lab: Rawr's RAW video (Rawr 17U fork)
+            Rraw17u.isRraw(displayName(ctx, uri)) -> Rraw17u
             else -> McrawLib
         }
 
-        fun isCraw(ctx: Context, uri: Uri): Boolean {
-            val name = runCatching {
-                ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
-                    ?.use { if (it.moveToFirst()) it.getString(0) else null }
-            }.getOrNull() ?: uri.lastPathSegment ?: ""
-            return name.endsWith(".craw", ignoreCase = true)
-        }
+        fun isCraw(ctx: Context, uri: Uri): Boolean = displayName(ctx, uri).endsWith(".craw", ignoreCase = true)
+
+        fun displayName(ctx: Context, uri: Uri): String = runCatching {
+            ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { if (it.moveToFirst()) it.getString(0) else null }
+        }.getOrNull() ?: uri.lastPathSegment ?: ""
     }
 }
 

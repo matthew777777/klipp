@@ -48,13 +48,13 @@
     <string name="app_luts_imported">LUTs imported: %1$d (failed: %2$d)</string>
     <string name="app_export_needs_clips">Export needs real clips</string>
     <string name="app_timeline_empty">The timeline is empty</string>
-    <string name="app_export_saved">Saved to Movies/Klipp</string>
+    <string name="app_export_saved">Saved to %1$s</string>
     <string name="app_export_failed">Export failed: %1$s</string>
     <string name="app_export_interrupted">The export of “%1$s” was stopped before it was done. No file was saved – export it again.</string>
     <string name="app_ok">OK</string>
     <string name="app_export_interrupted_title">Export interrupted</string>
     <string name="app_export_saved_late_title">Export saved</string>
-    <string name="app_export_saved_late">“%1$s” was saved to Movies/Klipp.</string>
+    <string name="app_export_saved_late">“%1$s” was saved to %2$s.</string>
     <string name="app_export_cancelled">Export cancelled – no file was saved</string>
     <string name="app_export_time_limit">Export stopped: Android\'s time limit for work in the background was reached. No file was saved.</string>
     <string name="app_export_denied_title">The export couldn\'t start</string>
@@ -117,6 +117,7 @@
     <string name="app_back">Back</string>
     <string name="app_ramp">Ramp</string>
     <string name="app_conform">Slow-mo %1$s→%2$s</string>
+    <string name="app_split_handle">Divider between the picture and the timeline</string>
     <string name="app_freeze">Freeze</string>
     <string name="app_label">Label</string>
     <string name="app_label_none">None</string>
@@ -182,5 +183,18 @@
     <string name="app_net_timeout">The connection timed out</string>
     <string name="app_render_defaults_hint">Rendering automatically, deleting renders, proxies and caches apply to all projects</string>
     <string name="app_clip_volume_keyframe">Clip volume · keyframe at the playhead</string>
+    <string name="app_hlg_no_encoder">no HEVC encoder for HDR on this phone</string>
+    <string name="app_hlg_look">the timeline has a look (Look tab) – it would work on the HLG values</string>
+    <string name="app_hlg_none_graded">no clip ends in an OpenDRT node, so everything goes in as SDR (white at 75 %%) – no brighter highlights than in SDR. Grade log footage to OpenDRT for the full HDR range.</string>
+    <string name="app_hlg_no_drt">its last active node (%1$s) has no OpenDRT</string>
+    <string name="app_hlg_node_n">node %1$d</string>
+    <string name="app_hlg_film">its OpenDRT node has a film</string>
+    <string name="app_hlg_key">its OpenDRT node has a qualifier or window</string>
+    <string name="app_hlg_mix">its OpenDRT node\'s mix is under 100 %%</string>
+    <plurals name="app_hlg_bad">
+        <item quantity="one">%1$d graded clip goes in as SDR (white at 75 %%) – %2$s</item>
+        <item quantity="other">%1$d graded clips go in as SDR (white at 75 %%) – e.g. %2$s</item>
+    </plurals>
+    <string name="app_export_prores_failed">%1$s couldn\'t be converted from ProRes, so it can\'t be exported: %2$s</string>
     <string name="app_loop">Loop</string>
 </resources>

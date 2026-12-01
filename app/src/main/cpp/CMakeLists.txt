@@ -33,27 +33,6 @@ target_link_options(klipp_whisper PRIVATE -Wl,--gc-sections -Wl,-z,max-page-size
 find_library(LOG_LIB log)
 target_link_libraries(klipp_whisper ggml ${LOG_LIB} android)
 
-# Klipp Lab: MotionCam .mcraw reading (mcraw_jni.cpp) with MotionCam's own decoder library, motioncam-decoder
-# (Apache-2.0, https://github.com/mirsadm/motioncam-decoder), fetched at a pinned commit. Only its sources are built
-# here (its own CMakeLists adds an example, tests and -Werror): SOURCE_SUBDIR points at a folder without one.
-include(FetchContent)
-FetchContent_Declare(motioncam_decoder
-    GIT_REPOSITORY https://github.com/mirsadm/motioncam-decoder.git
-    GIT_TAG b931ec0e2466c8217c49f13df925531b78f76e33
-    SOURCE_SUBDIR no-cmake-here)
-FetchContent_MakeAvailable(motioncam_decoder)
-set(MCD ${motioncam_decoder_SOURCE_DIR})
-add_library(klipp_mcraw SHARED
-    ${MCD}/lib/Decoder.cpp
-    ${MCD}/lib/RawData.cpp
-    ${MCD}/lib/RawData_Legacy.cpp
-    mcraw_jni.cpp
-)
-target_include_directories(klipp_mcraw PRIVATE ${MCD}/lib/include ${MCD}/thirdparty ${MCD}/motioncam_decoder)
-target_compile_options(klipp_mcraw PRIVATE -O3 -fexceptions -frtti -fvisibility=hidden -ffunction-sections -fdata-sections)
-target_link_options(klipp_mcraw PRIVATE -Wl,--gc-sections -Wl,-z,max-page-size=16384)
-target_link_libraries(klipp_mcraw ${LOG_LIB})
-
 set(CRAW_ROOT ${KLIPP_ROOT}/third_party/craw)
 add_library(klipp_craw SHARED
     craw_jni.cpp
@@ -64,11 +43,38 @@ add_library(klipp_craw SHARED
 )
 target_compile_features(klipp_craw PRIVATE cxx_std_20)
 target_include_directories(klipp_craw PRIVATE ${CRAW_ROOT}/include ${CRAW_ROOT}/tools)
-target_compile_options(klipp_craw PRIVATE -O3 -fvisibility=hidden)
-target_link_options(klipp_craw PRIVATE -Wl,-z,max-page-size=16384)
+# +crc: the decoder's CRC32C (every frame payload and decoded frame) uses the instructions instead of a byte table;
+# unused clip-tool code (DNG/WAV writers) is dropped at link time
+target_compile_options(klipp_craw PRIVATE -O3 -march=armv8-a+crc -fvisibility=hidden -ffunction-sections -fdata-sections)
+target_link_options(klipp_craw PRIVATE -Wl,-z,max-page-size=16384 -Wl,--gc-sections)
+
+# MotionCam .mcraw reading (mcraw_jni.cpp) with MotionCam's own decoder library, motioncam-decoder (Apache-2.0,
+# https://github.com/mirsadm/motioncam-decoder, commit b931ec0), vendored in third_party/motioncam-decoder: only its
+# library sources are built here (its own CMake adds an example, tests and -Werror), with the nlohmann/json and SIMDe
+# headers it includes (SIMDe turns its SSE2/SSE4.1 code into NEON on arm64)
+set(MCRAW_ROOT ${KLIPP_ROOT}/third_party/motioncam-decoder)
+add_library(klipp_mcraw SHARED
+    ${MCRAW_ROOT}/lib/Decoder.cpp
+    ${MCRAW_ROOT}/lib/RawData.cpp
+    ${MCRAW_ROOT}/lib/RawData_Legacy.cpp
+    mcraw_jni.cpp
+)
+target_include_directories(klipp_mcraw PRIVATE ${MCRAW_ROOT}/lib/include ${MCRAW_ROOT}/thirdparty)
+target_compile_options(klipp_mcraw PRIVATE -O3 -fexceptions -frtti -fvisibility=hidden -ffunction-sections -fdata-sections)
+target_link_options(klipp_mcraw PRIVATE -Wl,--gc-sections -Wl,-z,max-page-size=16384)
+target_link_libraries(klipp_mcraw ${LOG_LIB})
 
 # Klipp Lab: DNG frames (a folder of DNGs as a RAW clip: PhotonCamera's raw video, CinemaDNG) – the app's own reader
 add_library(klipp_dng SHARED dng17u_jni.cpp)
 target_compile_features(klipp_dng PRIVATE cxx_std_20)
 target_compile_options(klipp_dng PRIVATE -O3 -fexceptions -fvisibility=hidden)
 target_link_options(klipp_dng PRIVATE -Wl,-z,max-page-size=16384)
+
+# Klipp Lab: Rawr's RAW video (.rraw, Rawr 17U fork): frames of lossless JPEG tiles, decoded with the LJ92 decoder Rawr
+# itself uses (third_party/lj92, TinyDNG's, MIT)
+set(LJ92_ROOT ${KLIPP_ROOT}/third_party/lj92)
+add_library(klipp_rraw SHARED rraw17u_jni.cpp ${LJ92_ROOT}/tiny_dng_ljpeg92_v2.c)
+target_include_directories(klipp_rraw PRIVATE ${LJ92_ROOT})
+target_compile_features(klipp_rraw PRIVATE cxx_std_17)
+target_compile_options(klipp_rraw PRIVATE -O3 -fexceptions -fvisibility=hidden)
+target_link_options(klipp_rraw PRIVATE -Wl,-z,max-page-size=16384)

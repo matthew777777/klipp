@@ -7,6 +7,7 @@
     <string name="colortools_lut_strength">LUT-styrka</string>
     <string name="colortools_drt_title">Bildomvandling · OpenDRT</string>
     <string name="colortools_drt_intro">Gör om loggmaterial till färdig bild. Lägg den i nodkedjans sista nod och färga i noderna före – då graderar du i loggen.</string>
+    <string name="colortools_drt_after_film">Gör ingenting här: en hel film före (eller i den här noden) gör redan den färdiga bilden. Lägg OpenDRT i en nod före filmen, eller ställ filmen på Bara effekter.</string>
     <string name="colortools_off">Av</string>
     <string name="colortools_on">På</string>
     <string name="colortools_shot_in">Filmat i</string>
@@ -177,7 +178,12 @@
     <string name="colortools_softness_at_cap">Mjukhet där taket nås</string>
     <string name="colortools_max_zoom">Max förstoring</string>
     <string name="colortools_motion_blur">Rörelseoskärpa</string>
-    <string name="colortools_motion_blur_intro">Ger mobilfilm känslan av 180° slutare: bilden smetas ut längs kamerans rörelse. Det som rör sig inne i bilden förblir skarpt.</string>
+    <string name="colortools_motion_blur_intro">Ger mobilfilm känslan av 180° slutare: varje del av bilden smetas ut längs sin egen rörelse – kamerans och det som rör sig i bilden. Klippets rörelser analyseras först.</string>
+    <string name="colortools_motion_blur_camera_only">Den här oskärpan följer bara kamerans rörelse. Analysera klippet igen för att göra allt som rör sig oskarpt.</string>
+    <string name="colortools_motion_blur_analyze">Analysera rörelsen</string>
+    <string name="colortools_motion_blur_analyzing">Analyserar rörelsen … %1$d %%</string>
+    <string name="colortools_motion_blur_cancelled">Rörelseanalysen avbröts</string>
+    <string name="colortools_motion_blur_failed">Rörelseanalysen misslyckades: %1$s</string>
     <string name="colortools_motion_blur_add">Lägg till rörelseoskärpa</string>
     <string name="colortools_shutter_angle">Slutarvinkel</string>
     <string name="colorui_drag_to_scrub">Dra för att spola</string>
@@ -204,6 +210,8 @@
     <string name="colorpage_node_enable">Slå på</string>
     <string name="colorpage_node_uncache">Sluta cacha noden</string>
     <string name="colorpage_node_cache">Cacha noden (till och med den här)</string>
+    <string name="colorpage_node_add_before">Lägg till nod före</string>
+    <string name="colorpage_node_add_after">Lägg till nod efter</string>
     <string name="colorpage_node_reset">Återställ noden</string>
     <string name="colorpage_node_delete">Ta bort noden</string>
     <string name="colorpage_tool_wheels">Hjul</string>
@@ -254,6 +262,11 @@
     <string name="colorpage_hsl_lum">Luminans %1$s</string>
     <string name="colorpage_hsl_pick">Pipett</string>
     <string name="colorpage_pick_hint_curve">Tryck på färgen som kurvan ska ändra</string>
+    <string name="colortools_track_follow">Följ</string>
+    <string name="colortools_follow_object">Objekt</string>
+    <string name="colortools_follow_face">Ansikte</string>
+    <string name="colortools_follow_face_hint">Följer ansiktet som fönstret ligger på – hänger med när huvudet vrids och stannar hos den personen.</string>
+    <string name="colortools_track_face">Följ ansiktet</string>
     <string name="lutbrowser_builtin">Inbyggda</string>
     <string name="lutbrowser_imported">Importerade</string>
     <string name="lutbrowser_selected">%1$d valda</string>
@@ -263,6 +276,8 @@
     <string name="lutbrowser_delete_title">Ta bort %1$d LUT:ar?</string>
     <string name="lutbrowser_delete_text">Klipp som använder dem behåller namnet och visar LUT:en som saknad tills den importeras igen.</string>
     <string name="lutbrowser_hint">Håll på en LUT för att välja flera (tryck sedan på ett gruppnamn för hela gruppen)</string>
+    <string name="colortools_log_detected">Kameran säger att klippet spelades in i %1$s.</string>
+    <string name="colortools_log_use">Använd %1$s</string>
     <string name="craw_develop_settings">CRAW-framkallning</string>
     <string name="craw_develop_log">Loggprofil</string>
     <string name="craw_develop_ei">Exponeringsindex (EI)</string>
@@ -271,6 +286,9 @@
     <string name="craw_developing">Framkallar CRAW…</string>
     <string name="craw_developed">CRAW-framkallningen har uppdaterats</string>
     <string name="craw_develop_import">Framkalla och importera</string>
-    <string name="colortools_drt_after_film">En hel film i den här noden eller en tidigare renderar redan bilden för skärmen, så den här OpenDRT hoppas över (den skulle rendera den två gånger). Exporten blir då SDR. Vill du behålla OpenDRT och exportera HLG / Dolby Vision, sätt filmen till Bara effekter.</string>
+    <string name="craw_unreadable">Filen är skadad eller ofullständig</string>
+    <string name="craw_develop_quality">Kvalitet</string>
+    <string name="craw_quality_standard">Standard</string>
+    <string name="craw_quality_high">Hög – större filer</string>
     <string name="colortools_film_input_differs">Klippet är inspelat i %1$s: filmen bör läsa det likadant (Input color space), annars blir den platt och blek.</string>
 </resources>

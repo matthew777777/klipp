@@ -172,8 +172,8 @@ object LayerPlanner {
         val q = s.playable().sequence ?: return null
         val layers = ArrayList<Layer>()
         val overlays = ArrayList<OverlayItem>()
-        // tracks top to bottom: V3, V2, V1
-        for (t in q.video.take(3).reversed()) {
+        // tracks top to bottom (… V3, V2, V1): all of them – the preview keeps its live players to the overlaps it can carry (RenderCache.liveLanes)
+        for (t in q.video.reversed()) {
             if (!t.enabled) continue // hidden track (eye off)
             val clips = t.clips.sortedBy { it.start }
             val byId = clips.associateBy { it.id }
@@ -192,8 +192,10 @@ object LayerPlanner {
                     continue
                 }
                 // dip to white: a color tint (fx) instead of opacity toward black
-                val whiteIn = fadeIn?.takeIf { TransitionType.of(it.effect) == TransitionType.DIP_WHITE }
-                val whiteOut = fadeOut?.takeIf { TransitionType.of(it.effect) == TransitionType.DIP_WHITE }
+                // (Klipp Lab: the cinema fade - DIP_BLACK as a fade - goes the same way, as an fx)
+                fun fxFade(x: TransitionSnap?) = TransitionType.of(x?.effect ?: "").let { it == TransitionType.DIP_WHITE || it == TransitionType.DIP_BLACK }
+                val whiteIn = fadeIn?.takeIf { fxFade(it) }
+                val whiteOut = fadeOut?.takeIf { fxFade(it) }
                 // split the clip into segments so that each has at most one ramp
                 var cur = c.start
                 val cuts = sortedSetOf(c.start, c.end)
@@ -209,8 +211,8 @@ object LayerPlanner {
                             else -> null
                         }
                         val fx = when {
-                            inFade && whiteIn != null -> SegFx(TransitionType.DIP_WHITE, true, false, whiteIn.start, whiteIn.end, whiteIn.start, false)
-                            outFade && whiteOut != null -> SegFx(TransitionType.DIP_WHITE, false, false, whiteOut.start, whiteOut.end, whiteOut.end, false)
+                            inFade && whiteIn != null -> SegFx(TransitionType.of(whiteIn.effect), true, false, whiteIn.start, whiteIn.end, whiteIn.start, false, fade = true)
+                            outFade && whiteOut != null -> SegFx(TransitionType.of(whiteOut.effect), false, false, whiteOut.start, whiteOut.end, whiteOut.end, false, fade = true)
                             else -> null
                         }
                         base += Seg(cur, edge - cur, shift(src, cur - c.start), c, ramp, fx)
@@ -838,6 +840,8 @@ class TimedOverlay(
     /** A pinned title drawn in perspective into a frame-size image (redrawn per frame, reused). */
     private var warped: Bitmap? = null
     private val warpPaint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG or android.graphics.Paint.ANTI_ALIAS_FLAG)
+    /** HLG: the last pinned title's art (PinArt's, shared with the preview – not changed) and its HLG copy. */
+    private var hlgArt: Pair<Bitmap, Bitmap>? = null
 
     override fun getBitmap(presentationTimeUs: Long): Bitmap {
         val t = time.seconds(presentationTimeUs) ?: return empty
@@ -845,8 +849,11 @@ class TimedOverlay(
         val pin = pinArtOf(item, t, w, h) ?: return cache.getOrPut(item.overlay) { OverlayRenderer.draw(item.overlay, w, h).let { if (hlg) SdrHlg.bitmap(it) else it } }
         val out = warped?.takeIf { it.width == w && it.height == h } ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { warped = it }
         out.eraseColor(Color.TRANSPARENT)
-        android.graphics.Canvas(out).drawBitmap(pin.first, pin.second, warpPaint)
-        return if (hlg) SdrHlg.bitmap(out) else out
+        // HLG: the title's own art converted once (a copy), not the whole frame every frame
+        val art = if (!hlg) pin.first else hlgArt?.takeIf { it.first === pin.first }?.second
+            ?: SdrHlg.bitmap(pin.first.copy(Bitmap.Config.ARGB_8888, true)).also { hlgArt = pin.first to it }
+        android.graphics.Canvas(out).drawBitmap(art, pin.second, warpPaint)
+        return out
     }
 
     override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings {

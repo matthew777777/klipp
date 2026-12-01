@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -36,15 +37,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.dp
 
 /**
  * How much of the screen a docked sheet takes: it opens [DOCK_HIGH] (expanded – the whole editor below the top bar) and
@@ -58,6 +62,16 @@ internal const val DOCK_HIGH = 0.9f
 private const val SIDE_WIDTH = 0.46f
 /** A release this fast (fraction of the screen per second) goes on in its direction, whatever the position. */
 private const val FLING = 0.6f
+
+/** Pulled this far under its smaller state (a fraction of the screen, as shown), a released sheet closes. */
+internal const val DOCK_CLOSE_PULL = 0.04f
+
+/**
+ * Whether a sheet released at [frac] moving at [velocity] closes: pulled down past its smaller state, or flung down
+ * from the lower half (a fling from high up only lowers it – the next one closes it).
+ */
+internal fun dockCloses(frac: Float, velocity: Float): Boolean =
+    frac < DOCK_LOW - DOCK_CLOSE_PULL || (velocity < -FLING && frac < (DOCK_LOW + DOCK_HIGH) / 2f)
 
 /** Where a sheet released at [frac] moving at [velocity] (fraction per second, + = up) comes to rest. */
 internal fun dockRestingPlace(frac: Float, velocity: Float): Float = when {
@@ -105,26 +119,42 @@ fun DockSheet(
     var rest by remember { mutableStateOf(DOCK_HIGH) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val locked = compact || ime
-    // keyboard up or a low screen: the whole room (the field being typed in stays in view); back to where it rested after
-    LaunchedEffect(locked) { pos.animateTo(if (locked) DOCK_HIGH else rest, spring(1f, 500f)) }
+    // the keyboard's height now (it slides): the sheet waits for it to be gone before it moves itself
+    val imeBottom = WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current)
+    val imeNow = androidx.compose.runtime.rememberUpdatedState(imeBottom)
+    // keyboard up or a low screen: the whole room (the field being typed in stays in view); back to where it rested
+    // after – once the keyboard has slid away, not while it does (two movements at once read as a jump); and only when
+    // it rested lower (at the top it simply stays)
+    LaunchedEffect(locked) {
+        if (locked) { if (pos.value != DOCK_HIGH) pos.animateTo(DOCK_HIGH, spring(1f, 500f)) }
+        else if (pos.value != rest) {
+            androidx.compose.runtime.snapshotFlow { imeNow.value }.first { it == 0 }
+            pos.animateTo(rest, spring(1f, 500f))
+        }
+    }
+    val haptics = rememberHaptics()
     // the finger's own height, kept here at once (several moves can come in one frame – read back from the animation,
     // all but the last were lost); NaN = no drag going on
     val finger = remember { floatArrayOf(Float.NaN) }
-    // a drag or its settling under way: the sheet keeps its tallest layout and only moves (see the Column below)
+    // a drag or its settling under way: the sheet keeps its tallest layout and only moves (see the Column below) – not
+    // for the keyboard's coming and going (the layout switched for a frame then: the sheet's bottom jumped)
     var dragging by remember { mutableStateOf(false) }
     // the height last shown for the finger (the animation may not have taken it yet when the finger lifts)
     val shown = remember { floatArrayOf(DOCK_HIGH) }
     fun dragBy(dyPx: Float) {
         if (locked) return
         if (finger[0].isNaN()) { finger[0] = pos.value; dragging = true }
-        finger[0] = (finger[0] - dyPx / screenPx).coerceIn(DOCK_LOW - 0.15f, DOCK_HIGH + 0.08f)
+        finger[0] = (finger[0] - dyPx / screenPx).coerceIn(DOCK_LOW - 0.3f, DOCK_HIGH + 0.08f)
         val f = finger[0]
-        // past the two states the finger is resisted (a third of its way)
+        // past the top the finger is resisted (a third of its way); under the smaller state half (it closes there)
         val v = when {
             f > DOCK_HIGH -> DOCK_HIGH + (f - DOCK_HIGH) / 3f
-            f < DOCK_LOW -> DOCK_LOW - (DOCK_LOW - f) / 3f
+            f < DOCK_LOW -> DOCK_LOW - (DOCK_LOW - f) / 2f
             else -> f
         }
+        // a click as it crosses the line where letting go closes it
+        val wasClosing = shown[0] < DOCK_LOW - DOCK_CLOSE_PULL
+        if (wasClosing != (v < DOCK_LOW - DOCK_CLOSE_PULL)) haptics.tick()
         shown[0] = v
         scope.launch { pos.snapTo(v) }
     }
@@ -135,23 +165,29 @@ fun DockSheet(
             if (locked) return
             val v = -velocityPxPerS / screenPx
             val from = if (dragged) shown[0] else pos.value
+            // pulled down past its smaller state (or flung down from there): it closes – no Done needed
+            if (dockCloses(from, v) && canClose()) { pos.snapTo(from); vis.targetState = false; return }
             rest = dockRestingPlace(from, v)
             pos.snapTo(from)
             // (critically damped: it arrives without overshooting)
             pos.animateTo(rest, spring(1f, 500f), initialVelocity = v)
         } finally { dragging = false }
     }
+    // a finger on the sheet: only then does a scroll of its content move it – the content's own scrolling (the field
+    // being typed in kept in view as the keyboard comes and goes) is no drag: it moved the sheet, which then stayed
+    // laid out for moving (its bottom, the add button, under the screen's edge)
+    val touching = remember { booleanArrayOf(false) }
     // the content's scrolls: up raises the sheet before the content moves, down from the content's top lowers it; a
     // fling that ends a drag of the sheet settles it
     val nested = remember(screenPx, locked) {
         object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
             override fun onPreScroll(available: androidx.compose.ui.geometry.Offset, source: androidx.compose.ui.input.nestedscroll.NestedScrollSource): androidx.compose.ui.geometry.Offset {
-                if (locked || source != androidx.compose.ui.input.nestedscroll.NestedScrollSource.UserInput) return androidx.compose.ui.geometry.Offset.Zero
+                if (locked || !touching[0] || source != androidx.compose.ui.input.nestedscroll.NestedScrollSource.UserInput) return androidx.compose.ui.geometry.Offset.Zero
                 return if (available.y < 0f && pos.value < DOCK_HIGH - 1e-3f) { dragBy(available.y); androidx.compose.ui.geometry.Offset(0f, available.y) }
                 else androidx.compose.ui.geometry.Offset.Zero
             }
             override fun onPostScroll(consumed: androidx.compose.ui.geometry.Offset, available: androidx.compose.ui.geometry.Offset, source: androidx.compose.ui.input.nestedscroll.NestedScrollSource): androidx.compose.ui.geometry.Offset {
-                if (locked || source != androidx.compose.ui.input.nestedscroll.NestedScrollSource.UserInput) return androidx.compose.ui.geometry.Offset.Zero
+                if (locked || !touching[0] || source != androidx.compose.ui.input.nestedscroll.NestedScrollSource.UserInput) return androidx.compose.ui.geometry.Offset.Zero
                 return if (available.y > 0f) { dragBy(available.y); androidx.compose.ui.geometry.Offset(0f, available.y) } else androidx.compose.ui.geometry.Offset.Zero
             }
             override suspend fun onPreFling(available: androidx.compose.ui.unit.Velocity): androidx.compose.ui.unit.Velocity {
@@ -166,22 +202,29 @@ fun DockSheet(
             }
         }
     }
-    val haptics = rememberHaptics()
     // (the box itself takes no touches: only the sheet does – what lies above it stays usable)
     Box(Modifier.fillMaxSize(), contentAlignment = if (side) Alignment.BottomStart else Alignment.BottomCenter) {
         AnimatedVisibility(vis, enter = slideInVertically(spring(0.8f, 400f)) { it }, exit = slideOutVertically(spring(1f, 500f)) { it }) {
             // while it moves the sheet is laid out at its tallest and only shifted down (a layer offset: no measuring of
             // its content in every frame – the drag stuttered on the OnePlus, 8 % of the frames late with a slow UI
             // thread); at rest it gets its own height, once
-            val moving = tall && !locked && (dragging || pos.isRunning)
+            val moving = tall && !locked && dragging
             val layoutFrac = if (moving) DOCK_HIGH + 0.02f else pos.value.coerceIn(0.05f, 1f)
             Column(
-                (if (tall) Modifier.fillMaxHeight(layoutFrac).graphicsLayer { translationY = if (moving) (layoutFrac - pos.value) * screenPx else 0f } else Modifier)
+                (if (tall) Modifier.fillMaxHeight(layoutFrac).graphicsLayer { translationY = if (moving) (layoutFrac - pos.value) * screenPx else 0f }
+                // a short sheet keeps its height: pulled down it closes (unless [canClose] keeps it – a recording)
+                else Modifier.pullDownToClose(canClose = canClose) { haptics.tick(); vis.targetState = false })
                     .fillMaxWidth(if (side) SIDE_WIDTH else 1f)
                     .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)).background(K.Surface)
                     // the sheet's empty parts take the touch too (the editor lies under them); and when the last finger
                     // lifts from a drag that moved the sheet without a fling after it (content that didn't scroll), it
                     // settles here – it was left between its states, laid out for moving
+                    // (seen before the content: its scrolls come in the same events)
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) touching[0] = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial).changes.any { it.pressed }
+                        }
+                    }
                     .pointerInput(Unit) {
                         awaitPointerEventScope {
                             while (true) {
@@ -208,14 +251,101 @@ fun DockSheet(
                             if (locked) return@clickable
                             haptics.tick()
                             rest = if (rest > (DOCK_LOW + DOCK_HIGH) / 2f) DOCK_LOW else DOCK_HIGH
-                            scope.launch { pos.animateTo(rest, spring(1f, 500f)) }
+                            // (moved as a drag is: laid out tall, only shifted)
+                            scope.launch { dragging = true; try { pos.animateTo(rest, spring(1f, 500f)) } finally { dragging = false } }
                         }
                         .semantics { contentDescription = "dockHandle" }.testTag("dockHandle"),
                     contentAlignment = Alignment.Center,
                 ) { Box(Modifier.size(36.dp, 4.dp).clip(RoundedCornerShape(2.dp)).background(K.OutlineVar)) }
+                // (a short one: only the look of it – pulled, the whole sheet goes down)
+                else if (!compact) Box(Modifier.fillMaxWidth().height(28.dp), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(36.dp, 4.dp).clip(RoundedCornerShape(2.dp)).background(K.OutlineVar))
+                }
                 else Box(Modifier.height(10.dp))
                 content(close)
             }
         }
     }
+}
+
+/**
+ * A panel with Done that also closes when pulled down (as the docked sheets): it follows the finger down from a part
+ * that doesn't scroll (its header, tabs, rail) or from its content's top, and released past a fifth of its height, or
+ * flung down, it slides away and [onClose] runs; otherwise it goes back. Drags across (sliders) and in two directions
+ * (a wheel's puck, a curve's point) stay with what they are on.
+ *
+ * [hostSlides]: what shows the panel slides it away itself (and fades what it dims): [onClose] runs as the finger lets
+ * go, so both go at once – run after the slide, the dimming stayed a moment after the panel had gone. False for a
+ * panel that is simply replaced (it slides away here first). [canClose] can keep it (it goes back).
+ */
+@Composable
+internal fun Modifier.pullDownToClose(hostSlides: Boolean = true, canClose: () -> Boolean = { true }, onClose: () -> Unit): Modifier {
+    val off = remember { androidx.compose.animation.core.Animatable(0f) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val haptics = rememberHaptics()
+    val close by androidx.compose.runtime.rememberUpdatedState(onClose)
+    val height = remember { intArrayOf(1) }
+    // the finger's offset, kept here at once (several moves can come in one frame); NaN = no pull going on
+    val finger = remember { floatArrayOf(Float.NaN) }
+    val flingPx = with(androidx.compose.ui.platform.LocalDensity.current) { 900.dp.toPx() }
+    // a finger on the panel: only then does a scroll that runs out pull it (the content's own scrolling into view – a
+    // rail keeping its tool in sight – is no pull)
+    val touching = remember { booleanArrayOf(false) }
+    fun closing(v: Float) = v > height[0] / 5f
+    fun by(dy: Float): Float {
+        val from = if (finger[0].isNaN()) off.value else finger[0]
+        val to = (from + dy).coerceAtLeast(0f)
+        if (closing(from) != closing(to)) haptics.tick()
+        finger[0] = to
+        scope.launch { off.snapTo(to) }
+        return to - from
+    }
+    suspend fun release(velocity: Float) {
+        val at = if (finger[0].isNaN()) off.value else finger[0]
+        finger[0] = Float.NaN
+        if (at <= 0f) return
+        if ((closing(at) || velocity > flingPx) && canClose()) {
+            if (hostSlides) close()
+            off.animateTo(height[0].toFloat(), spring(1f, 600f), initialVelocity = velocity.coerceAtLeast(0f))
+            if (!hostSlides) close()
+            // it stays down while what shows it lets it go (its own slide away runs with this one). Put back at once it
+            // was shown again for that slide: it went away twice. Still here a while later (the panel didn't go): it
+            // comes back
+            kotlinx.coroutines.delay(700)
+            off.animateTo(0f, spring(1f, 600f))
+        } else off.animateTo(0f, spring(1f, 600f), initialVelocity = velocity)
+    }
+    val nested = remember {
+        object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: androidx.compose.ui.input.nestedscroll.NestedScrollSource): Offset {
+                // pulled down already: up takes it back before the content scrolls
+                if (!touching[0] || source != androidx.compose.ui.input.nestedscroll.NestedScrollSource.UserInput || available.y >= 0f) return Offset.Zero
+                val now = if (finger[0].isNaN()) off.value else finger[0]
+                return if (now > 0f) Offset(0f, by(available.y)) else Offset.Zero
+            }
+            override fun onPostScroll(consumed: Offset, available: Offset, source: androidx.compose.ui.input.nestedscroll.NestedScrollSource): Offset =
+                // the content at its top and pulled further down: the panel follows
+                if (touching[0] && source == androidx.compose.ui.input.nestedscroll.NestedScrollSource.UserInput && available.y > 0f) Offset(0f, by(available.y)) else Offset.Zero
+            override suspend fun onPreFling(available: androidx.compose.ui.unit.Velocity): androidx.compose.ui.unit.Velocity {
+                if (finger[0].isNaN() && off.value <= 0f) return androidx.compose.ui.unit.Velocity.Zero
+                release(available.y)
+                return available
+            }
+        }
+    }
+    return this
+        .onSizeChanged { height[0] = it.height.coerceAtLeast(1) }
+        .graphicsLayer { translationY = off.value }
+        .pointerInput(Unit) {
+            awaitPointerEventScope {
+                while (true) {
+                    val ev = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                    touching[0] = ev.changes.any { it.pressed }
+                    // lifted after a pull that no fling ended (content that didn't scroll): it settles here
+                    if (!touching[0] && !finger[0].isNaN()) scope.launch { kotlinx.coroutines.delay(32); if (!finger[0].isNaN()) release(0f) }
+                }
+            }
+        }
+        .nestedScroll(nested)
+        .draggable(rememberDraggableState { dy -> by(dy) }, Orientation.Vertical, onDragStopped = { v -> release(v) })
 }

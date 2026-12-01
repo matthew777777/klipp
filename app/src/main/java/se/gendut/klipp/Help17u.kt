@@ -179,7 +179,7 @@ object Help17uText {
         "proxySize" to "Size of the lighter proxy files used for playback; the export always uses the originals.",
         "proxyQuality" to "Bitrate of the proxy files.", "proxyBits" to "Bit depth of the proxy files.",
         // dock
-        "add:media" to "Add videos, photos or MotionCam RAW to the timeline.", "add:title" to "Add a text title.",
+        "add:media" to "Add videos, photos or RAW video (Rawr, MotionCam, Cinematic RAW) to the timeline.", "add:title" to "Add a text title.",
         "add:captions" to "Make captions from the speech, or add them by hand.", "add:sound" to "Add music or sound.",
         "add:voice" to "Record a voice-over at the playhead.",
         "ctx:split" to "Cut the clip at the playhead.", "ctx:delete" to "Remove the clip (the gap stays: Close gap moves the rest back).",
@@ -202,6 +202,13 @@ object Help17uText {
         "highlights stay white), and the live one goes back to As shot. " +
         "The clip switches to the new develop when it is done and keeps its grade; its input and OpenDRT nodes follow " +
         "the new curve. The old develop is removed when no project uses it."
+    const val MATTE = "Black bars of a cinema shape over the whole picture (2.39 = scope): the frame keeps its size, so " +
+        "the video stays 16:9 (or the project's shape) with the bars in it - unlike the cinema formats, which change the " +
+        "frame. Titles and captions stay on top of the bars. Reveal: at the playhead the bars open to the whole frame " +
+        "(Open) or close in (Close), over the length chosen. Applied with Save; Off removes it."
+    const val PRESETS = "Ready-made movement on the clip, as keyframes you can still change (Scale and Position). Zoom " +
+        "in / Zoom out: a slow push over the whole clip (15 %). Punch-in: a cut-in to 130 % at the playhead. Shake: half " +
+        "a second of camera shake from the playhead (the clip goes to 104 % so the edges don't show). Clear: no movement."
     const val ROT = "How the selected RAW clips stand. Auto: as MotionCam noted it - the phone's position while " +
         "shooting, or the orientation locked with MotionCam's Lock orientation. Select clips, then pick a turn " +
         "(clockwise; 180° for a clip upside down) to change them: only the clips selected change, each keeps its own " +

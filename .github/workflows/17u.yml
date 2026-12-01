@@ -82,6 +82,20 @@ jobs:
         run: |
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865"
           RUSTFLAGS="--remap-path-prefix=$HOME=~" cargo ndk -t arm64-v8a --platform 29 -o ../app/src/main/jniLibs build --release
+      # Klipp's ProRes import library (libklipp_prores.so: a minimal FFmpeg, LGPL-2.1-or-later, and Klipp's wrapper - see
+      # tools/ffmpeg/build.sh), as Klipp's own build.yml makes it; without it ProRes files can't be imported. FFmpeg is
+      # built once per build script (cached on GitHub's runners; on the self-hosted runner its build folder stays)
+      - uses: actions/cache@v4
+        if: vars.RUNNER != 'self-hosted'
+        with:
+          path: |
+            tools/ffmpeg/build/ffmpeg-*.tar.xz
+            tools/ffmpeg/build/android-arm64
+          key: ffmpeg-${{ hashFiles('tools/ffmpeg/build.sh') }}
+      - name: Build the ProRes import library
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865"
+          tools/ffmpeg/build.sh
       # Gradle's dependencies, wrapper and build cache are kept between runs - written by every branch's runs, test
       # branches included (by default only the default branch writes, so each test build started from an old cache)
       - uses: gradle/actions/setup-gradle@v5

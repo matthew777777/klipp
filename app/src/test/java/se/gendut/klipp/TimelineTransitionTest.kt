@@ -47,7 +47,7 @@ class TimelineTransitionTest {
     }
 
     @Test
-    fun draggingTheFadeHandleOfAClipCreatesACrossfadeWithTheNeighbour() {
+    fun draggingTheFadeHandleIntoItsClipFadesThatClipAloneBesideANeighbour() {
         val fake = FakeProps()
         val st = setUp(fake) { selected = 2L } // B-roll 8–13 s on V1, A003 ends at 8 s
         rule.onRoot().captureRoboImage("$dir/25_toningshandtag.png")
@@ -55,12 +55,31 @@ class TimelineTransitionTest {
             val from = pt(8.3f, 88f)
             down(from)
             for (i in 1..12) moveTo(Offset(from.x + 16f * density * 2f * i / 12, from.y))
+            up()
+        }
+        rule.waitForIdle()
+        // the dot dragged 2 s into the clip, away from the cut: a 2 s fade in on B-roll alone (A003 is not touched)
+        val last = fake.log.last()
+        assertTrue(last, last.startsWith("onesided in "))
+        assertEquals(2.0f, last.removePrefix("onesided in ").toFloat(), 0.05f)
+        assertEquals("the clip did not move", 8f, st.clips.first { it.id == 2L }.start, 0.001f)
+    }
+
+    @Test
+    fun draggingTheFadeHandleAcrossTheCutCreatesACrossfadeWithTheNeighbour() {
+        val fake = FakeProps()
+        val st = setUp(fake) { selected = 2L }
+        rule.onNodeWithTag("timeline").performTouchInput {
+            val from = pt(8.3f, 88f)
+            down(from)
+            // across the cut at 8 s and 2 s into A003
+            for (i in 1..12) moveTo(Offset(from.x - 16f * density * 2.3f * i / 12, from.y))
         }
         rule.waitForIdle()
         rule.onRoot().captureRoboImage("$dir/26_korstoning_dras.png")
         rule.onNodeWithTag("timeline").performTouchInput { up() }
         rule.waitForIdle()
-        // the handle is dragged 2.3 s into the clip = a 4.6 s cross dissolve centered on the edit point
+        // 2.3 s past the cut = a 4.6 s cross dissolve centered on the edit point
         val last = fake.log.last()
         assertTrue(last, last.startsWith("fade in "))
         assertEquals(4.6f, last.removePrefix("fade in ").toFloat(), 0.1f)
@@ -79,8 +98,51 @@ class TimelineTransitionTest {
         }
         rule.waitForIdle()
         val last = fake.log.last()
-        assertTrue(last, last.startsWith("fade in "))
-        assertEquals(2.3f, last.removePrefix("fade in ").toFloat(), 0.15f)
+        assertTrue(last, last.startsWith("onesided in "))
+        assertEquals(2.0f, last.removePrefix("onesided in ").toFloat(), 0.05f)
+    }
+
+    /**
+     * The dot sits in the clip's corner and moves with the finger from there: a short drag gives a short fade. Only
+     * within a few pixels of the edge does it snap to none (the fade jumped to nothing below 0.15 s).
+     */
+    @Test
+    fun aShortDragGivesAShortFadeAndOnlyTheLastPixelsSnapToNone() {
+        val fake = FakeProps()
+        setUp(fake) { selected = 2L } // B-roll 8–13 s; its dot 9 dp inside its start
+        fun drag(sec: Float) = rule.onNodeWithTag("timeline").performTouchInput {
+            val from = Offset(pt(8f, 88f).x + 9f * density, pt(8f, 88f).y)
+            down(from)
+            // (out past the touch slop, then back to where it is let go)
+            for (i in 1..8) moveTo(Offset(from.x + 16f * density * 1.5f * i / 8, from.y))
+            for (i in 1..8) moveTo(Offset(from.x + 16f * density * (1.5f + (sec - 1.5f) * i / 8), from.y))
+            up()
+        }
+        // half a second (8 dp at this zoom): a half-second fade
+        drag(0.5f)
+        rule.waitForIdle()
+        assertEquals("onesided in 0.5", fake.log.last().let { l -> "onesided in " + "%.1f".format(java.util.Locale.ROOT, l.removePrefix("onesided in ").toFloat()) })
+        // a fifth of a second (3 dp): none – nothing placed
+        val before = fake.log.size
+        drag(0.2f)
+        rule.waitForIdle()
+        assertEquals(fake.log.toString(), before, fake.log.size)
+    }
+
+    /** A fade there is: the dot sits at its end, and dragged back to the corner it removes the fade. */
+    @Test
+    fun theDotSitsAtTheFadesEndAndDraggedToTheCornerRemovesIt() {
+        val fake = FakeProps()
+        // a 2 s fade in on B-roll (8–13 s)
+        setUp(fake) { selected = 2L; transitions = listOf(UiTransition(9, 2, 8f, 10f, -1, 8f, to = 2L)) }
+        rule.onNodeWithTag("timeline").performTouchInput {
+            val from = Offset(pt(10f, 88f).x + 9f * density, pt(10f, 88f).y)
+            down(from)
+            for (i in 1..10) moveTo(Offset(from.x - 16f * density * 2f * i / 10, from.y))
+            up()
+        }
+        rule.waitForIdle()
+        assertEquals("fade in null", fake.log.last())
     }
 
     @Test
@@ -151,7 +213,8 @@ class TimelineTransitionTest {
             up()
         }
         rule.waitForIdle()
-        assertTrue(fake.log.lastOrNull() ?: "", fake.log.lastOrNull()?.startsWith("fade in ") == true)
+        // (nothing before it: a fade in on the clip alone)
+        assertTrue(fake.log.lastOrNull() ?: "", fake.log.lastOrNull()?.startsWith("onesided in ") == true)
     }
 
     @Test
@@ -210,6 +273,54 @@ class TimelineTransitionTest {
             rule.waitForIdle()
             assertEquals("tap at $sec s", null, st.selectedTransition)
             assertEquals("tap at $sec s", 2L, st.selected)
+        }
+    }
+
+    /**
+     * Magnetic: a storyline clip dragged past the film's end. While it is held, the clips connected to it (its title, a
+     * sound under it) are shown where they will land – with the clip's landing place, not the finger; let go, they are
+     * there.
+     */
+    @Test
+    fun magneticDragShowsConnectedClipsWhereTheyLand() = magneticDrag(together = false)
+
+    /** The same with the clip, its title and its sound selected and dragged together: they land with the clip too. */
+    @Test
+    fun magneticDragOfAClipWithItsConnectedClipsSelected() = magneticDrag(together = true)
+
+    private fun magneticDrag(together: Boolean) {
+        fun clip(id: Long, kind: ClipKind, track: Int, start: Float, len: Float, link: Long? = null) =
+            Clip(id, "c$id", kind, track, start, len, 0f, 100f, 0, item = 1, link = link)
+        val st = EditorState(listOf(
+            clip(1, ClipKind.VIDEO, 2, 0f, 3.4f, 1), clip(101, ClipKind.AUDIO, 3, 0f, 3.4f, 1),
+            clip(2, ClipKind.VIDEO, 2, 3.4f, 2.5f, 2), clip(102, ClipKind.AUDIO, 3, 3.4f, 2.5f, 2),
+            clip(3, ClipKind.VIDEO, 2, 5.9f, 2.2f, 3), clip(103, ClipKind.AUDIO, 3, 5.9f, 2.2f, 3),
+            clip(10, ClipKind.TITLE, 0, 0f, 3.4f), clip(20, ClipKind.MUSIC, 4, 0.1f, 0.3f),
+        )).apply { magnetic = true; playhead = 20f; if (together) { multi = setOf(1L, 101L, 10L, 20L); selected = 1L } }
+        rule.setContent { KlippTheme { Box(Modifier.fillMaxSize().background(K.Bg)) { Timeline(st, Tool.SELECT, Modifier.fillMaxSize()) } } }
+        rule.waitForIdle()
+        fun x(id: Long) = rule.onNodeWithTag("clip:$id", useUnmergedTree = true).fetchSemanticsNode().positionInRoot.x
+        val pps = (x(3) - x(2)) / 2.5f
+        val x0 = x(1)
+        // clip 1's body (the lower part: its top corners are the fade handles) held and dragged 6.1 s to the right
+        rule.onNodeWithTag("timeline").performTouchInput {
+            val from = pt(1.5f, 118f)
+            down(from); advanceEventTime(600)
+            for (i in 1..20) { advanceEventTime(16); moveTo(Offset(from.x + 6.1f * 16f * density * i / 20, from.y)) }
+        }
+        rule.mainClock.advanceTimeBy(1200)
+        rule.waitForIdle()
+        val heldTitle = (x(10) - x0) / pps; val heldSound = (x(20) - x0) / pps
+        rule.onNodeWithTag("timeline").performTouchInput { up() }
+        rule.mainClock.advanceTimeBy(600)
+        rule.waitForIdle()
+        assertEquals("the clip landed last", 4.7f, st.clips.first { it.id == 1L }.start, 0.01f)
+        assertEquals("the title shown where it landed", 4.7f, (x(10) - x0) / pps, 0.1f)
+        assertEquals("the sound shown where it landed", 4.8f, (x(20) - x0) / pps, 0.1f)
+        // (dragged alone, they are shown where they will land while it is held; selected with it, they go with the finger)
+        if (!together) {
+            assertEquals("held: the title where it will land", 4.7f, heldTitle, 0.1f)
+            assertEquals("held: the sound where it will land", 4.8f, heldSound, 0.1f)
         }
     }
 }

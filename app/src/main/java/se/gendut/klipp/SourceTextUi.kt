@@ -14,7 +14,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -116,7 +115,8 @@ fun SourceTextView(
             modifier = Modifier.padding(start = 16.dp, top = 6.dp).testTag("sourceText:title"))
         val busy = ac.progress
         when {
-            busy != null && ac.item == item -> Column(Modifier.padding(16.dp)) {
+            // this clip being transcribed, or a model downloading (the download button below starts it)
+            busy != null && (ac.item == item || ac.downloading) -> Column(Modifier.padding(16.dp)) {
                 Text(ac.phase, color = K.OnSurface, fontSize = 13.sp)
                 androidx.compose.material3.LinearProgressIndicator(progress = { busy }, Modifier.fillMaxWidth().padding(vertical = 8.dp), color = K.Primary)
                 PillButton(stringResource(R.string.titleui_cancel), { ac.cancel() }, icon = Ic.Close, filled = false)
@@ -128,14 +128,14 @@ fun SourceTextView(
                 // the last run's result ("No speech found" …) right under the hint, where it is seen
                 ac.message?.let { Text(it, color = K.OnSurface, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp).testTag("src:message")) }
                 val pick = rememberSpeechPick()
-                SpeechPicker(pick, "src")
+                SpeechPicker(pick, "src", words = true)
                 val model = pick.model
                 val ready = remember(model, ac.modelRevision, ac.running) { SpeechModels.ready(ctx, model) }
                 when {
                     // the media panel's job and the timeline's share the one recognizer
                     ac.running -> Text(if (busy != null) stringResource(R.string.source_transcribing_other) else ac.phase, color = K.OnSurfaceVar, fontSize = 12.sp,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
-                    !ready -> PillButton(stringResource(R.string.titleui_download_model, model.bytes / 1_000_000), { haptics.confirm(); ac.download(ctx, model) },
+                    !ready -> PillButton(stringResource(R.string.titleui_download_model, ac.downloadBytes(ctx, model, pick.language) / 1_000_000), { haptics.confirm(); ac.downloadForWords(ctx, model, pick.language) },
                         Modifier.padding(horizontal = 14.dp, vertical = 6.dp).testTag("src:download"), icon = Ic.Download, filled = false)
                     else -> PillButton(stringResource(R.string.transcript_transcribe), { haptics.confirm(); redo = false; onSelect(null); text.transcribe(ctx, pick) },
                         Modifier.padding(horizontal = 14.dp, vertical = 6.dp).testTag("src:transcribe"), icon = Ic.Transcript)

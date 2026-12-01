@@ -15,6 +15,9 @@ Its focus: **log video, RAW video and HDR** from phone cameras, graded and expor
 
 | | |
 |---|---|
+| **Rawr RAW** (.rraw) | Recorded by the Rawr 17U fork: opens directly (no CinemaDNG step) and develops on the GPU into a log video, with each frame's levels and white balance and the sound in the file. Klipp Lab only. |
+| **One RAW tab** | .rraw, .mcraw, .CRAW and DNG clips together, from as many source folders as you add (× removes one); a coloured badge says which kind each card is. Klipp Lab only. |
+| **DNG clips** | A folder per recording (PhotonCamera's DNG folders and its ZIP container, read without unpacking) - add the folder they're recorded into once and every recording shows. Klipp Lab only. |
 | **MotionCam RAW** (.mcraw) | Developed on the GPU into a log video (S-Log3, LogC4, F-Log2, DaVinci Intermediate…). Clips go on the timeline at once and switch to their develop when ready. Needs a 10-bit HEVC encoder. In Klipp too since 0.22.0-beta.1, ported from here (#12). |
 | **Live EI** | The EI shows at once, as on a cinema camera; Develop bakes it in from the RAW. A pasted grade carries the EI to every RAW clip. |
 | **Orientation** | MotionCam clips stand as shot - portrait, or with the phone turned round (each frame's orientation, or the one locked in MotionCam). A Rotation choice in the picker turns the selected clips by hand. Reported by kavascript on Telegram. |
@@ -27,20 +30,26 @@ Its focus: **log video, RAW video and HDR** from phone cameras, graded and expor
 | **HLG export** | From each clip's OpenDRT node: Rec.2100 HLG, 10-bit HEVC, shown as HDR by Google Photos. Needs a 10-bit HDR HEVC encoder. |
 | **Dolby Vision export** | The same grade as Dolby Vision 8.4, with metadata from the edited frames. Dolby Vision clips in come out as Dolby Vision again. Only on phones with a Dolby Vision encoder (the 17 Ultra has one). |
 | **EI and white balance per clip** | Applied before all nodes, as in a raw developer; for George Kiarie's 17 Ultra camera mods also where the sensor clips. |
-| **SDR grades in HLG** | Clips graded with a LUT (or with no OpenDRT node) go into an HLG export too, converted from SDR as ITU-R BT.2408 does it (SDR white at 203 nits). |
+| **SDR grades in HLG** | Clips graded with a LUT (or with no OpenDRT node) go into an HLG export too, converted from SDR as ITU-R BT.2408 does it (SDR white at 203 nits). Automatic, as in Klipp 0.23. |
 | **Film previews** | Cards with the current frame through each film, print paper, diffusion and strength; the film's input follows the clip's log. Whole film is the last rendering, Effects only keeps OpenDRT for HDR. |
 | **LUT browser** | Previews of the current frame, groups, fast .zip import (the faster .cube reading is in Klipp 0.22 too, #13). |
 
 ### ✂️ Editing and export
 
 - 🐢 **Slow-mo** at the project's rate (120 → 24 / 30), every source frame used once
-- 🧲 **Close gaps** on a track or after a clip
+- 🧲 **Close gaps** on a track or after a clip (Klipp 0.23 has Close gap too)
+- 🌒 **Fades** of 3 and 5 s (up to 6 s) and a **Cinema** fade: the colour drains and cools, then the darks go first
+- 🎥 **Movement presets:** Zoom in / out, Punch-in, Shake - ordinary keyframes, still editable
+- ⬛ **Matte:** cinema bars (1.85 to 2.76) over the frame, with a reveal that opens or closes them
+- 🖐️ **Drag to reframe** a filling clip on the monitor without black bars at the sides
 - ⏱️ **Standard frame rates** for phone clips (58.6 → 60)
 - 📈 **Bitrates above the encoder's limit** (up to 300 Mbps)
 - 🎞️ **Cinema formats** 1.43 to 2.76 and XPan 2.71, cut from the clips' own picture (an open gate keeps its full height), with Fill / Fit
 - 📤 **Export screen** with progress, time left and speed · clip count on the edit page
 - 📅 **File date:** the first clip's (as shot) or the export time
-- 🎚️ **Color page:** a thin scrub bar with the whole timeline · Loop button under the picture
+- 🔁 **Loop button** under the picture: at the film's end, playback starts again from the start
+- 📥 **Import:** Sort (newest, oldest, name, length, size), Pictures, pull down to refresh, delete files from the phone
+- 🎞️ **CineForm import** (GoPro's CFHD in MOV, YUV 4:2:2) through Klipp's ProRes conversion
 
 ### 📱 App
 
@@ -49,7 +58,10 @@ Its focus: **log video, RAW video and HDR** from phone cameras, graded and expor
 - 🖥️ **Full screen**, three interface sizes, resizable picture in landscape
 
 <details open>
-<summary><b>🔁 Sent to Klipp and merged</b> (Klipp 0.21.0-beta.2: #4–#10 · Klipp 0.22.0-beta.1: #12, #13)</summary>
+<summary><b>🔁 Sent to Klipp and merged</b> (Klipp 0.21.0-beta.2: #4–#10 · Klipp 0.22.0-beta.1: #12, #13 · Klipp 0.23.0-alpha.2: #14, #15)</summary>
+
+- MotionCam clips stand as shot - portrait, or the phone turned round (#14)
+- An OpenDRT after a film over the whole picture does nothing (#15)
 
 - MotionCam RAW import with the GPU develop, ported by Flabbjaxaren (#12)
 - Faster .cube LUT import (#13)
@@ -77,6 +89,10 @@ for Modern C++ by Niels Lohmann and SIMDe). Dolby Vision approach from Dolby's
 [dolby-vision-editor](https://github.com/DolbyLaboratories/dolby-vision-editor) sample (BSD-3-Clause-Clear). HLG with
 deleted clips: the same fix as Klipp's 2797f03 by Flabbjaxaren.
 
+Rawr .rraw frames decoded with the LJ92 decoder from [TinyDNG](https://github.com/syoyo/tinydng) by Syoyo Fujita and
+contributors (MIT), as the Rawr 17U fork uses it.
+CineForm decoded with FFmpeg's CineForm decoder (LGPL-2.1-or-later), added to Klipp's ProRes library.
+
 Methods (our own code, after published work): Malvar, He and Cutler's demosaic (2004); Kim et al.'s Planckian locus
 fit (2002); ITU-R BT.2100 (HLG) and BT.2408 (SDR in HLG).
 
@@ -97,8 +113,10 @@ A multi-track video editor for Android phones, built for touch. A Kotlin/Jetpack
 </p>
 
 > 🚧 **Status:** a hobby project in active development. Android 10+ (arm64). Tested on a **vivo X300 Ultra** and a
-> **OnePlus 12**. It comes with **no warranty** – keep copies of footage you care about. Issues are welcome; support is
-> best effort.
+> **OnePlus 12**. It comes with **no warranty** – keep copies of footage you care about. Support is best effort.
+
+🐞 **Found a bug or missing something?** [Report a bug or suggest a feature](https://github.com/Flabbjaxaren/klipp/issues/new/choose)
+– there are short forms for both.
 
 ## 📲 Install
 
@@ -108,34 +126,84 @@ version and keep your projects. Requires Android 10+ on a 64-bit ARM phone.
 
 ## ✨ Features
 
-- ✂️ **Editing:** three video and three audio tracks, insert/overwrite from a source monitor, ripple, roll, slip,
-  razor, linked audio, compound clips, markers, sync by sound (camera + separate recorder), undo/redo for everything.
-- 👆 **Touch first:** swipe down through a clip to cut it, drag a clip up out of the timeline to delete it, drag any
+- ✂️ **Editing:** up to six video and ten audio tracks, insert/overwrite from a source monitor, ripple, roll, slip,
+  razor, linked audio, compound clips, markers (also on the music's beat), sync by sound (camera + separate recorder),
+  undo/redo for everything.
+  **Slow-mo** plays a high-frame-rate clip at the project's rate with every frame used once (120 fps in a 24 fps
+  project = 20 %), and a new project takes the nearest standard frame rate of a phone clip (59.6 fps → 60).
+- 👆 **Touch first:** swipe down through a clip to cut it (slide back up before you let go to cancel), drag any
   edge to trim (with a loupe and a two-frame trim view), long-press to lift, pinch to zoom; scrub on the ruler or the
-  picture and slide the finger down for ½, ¼, ⅛ speed; two-finger tap = undo, three = redo (not yet inside the Add
-  sheets).
+  picture and slide the finger down for ½, ¼, ⅛ speed; two-finger tap = undo, three = redo, also inside the Add
+  sheets.
 - 📝 **Text-based editing:** on-device speech recognition (whisper.cpp with voice activity detection; Swedish,
   English and multilingual models in three quality steps) turns the audio into text. In the timeline: delete words to
   cut the video, remove pauses and filler words. In the source monitor (tap a clip in Media): read it as sentences and
   tap the ones you want to insert – one transcript per clip, shared by both. Automatic captions.
-- 🎨 **Color:** node-based grading (wheels, curves, qualifiers, power windows with object tracking), LUTs, scopes,
-  spektrafilm film simulation, OpenDRT, floating point through the whole video chain. Log input from phones and
-  cinema cameras: Apple Log, vivo Log, S-Log3, V-Log, LogC3/LogC4, F-Log2, Log3G10, DaVinci Intermediate, ACEScct, T-Log.
+- 🎨 **Color:** node-based grading (wheels, curves, qualifiers, power windows with object and face tracking), LUTs,
+  scopes, spektrafilm film simulation, OpenDRT, floating point through the whole video chain. Log input from phones and
+  cinema cameras: Apple Log, vivo Log, DJI D-Log and D-Log2 (recognized from the clip), S-Log3, V-Log, LogC3/LogC4, F-Log2, Log3G10,
+  DaVinci Intermediate, ACEScct, T-Log. On the Color page playback loops the clip being graded, with a scrub strip for it.
 - 🎞️ **Video layers:** transitions, titles and templates, captions, blend modes, masks with keyframes and tracking,
   keyframed motion, opacity and volume – linear, easy ease, ease in/out or hold, and a value graph with bezier
-  handles (evaluated with the engine's own curve math, so preview and export match).
+  handles (evaluated with the engine's own curve math, so preview and export match). Auto reframe: a clip is zoomed to
+  fill the frame and follows the face (e.g. 16:9 footage in a 9:16 project) – or a person you tap in the picture, also
+  one seen from behind (Follow person). Motion blur per pixel from the clip's own motion (optical flow), as from a
+  180° shutter.
 - 🎧 **Audio:** volume lines on the clips in the timeline (tap for a keyframe, drag the line or a keyframe, double tap
-  to delete), mixer with automation, effects (noise reduction, speech enhance, EQ, compressor …), auto ducking,
-  loudness measurement, voice-over, downloadable sound effect packs.
+  to delete), mixer with automation, effects on clips and tracks (noise reduction and speech enhance worked out ahead
+  over the whole clip, EQ, compressor …), ducking under
+  speech, loudness measurement, voice-over, text to speech (the phone's voices), built-in sound effect packs.
+- 📷 **RAW and pro formats:** ProRes import, MotionCam RAW (`.mcraw`) and Cinematic RAW Studio (`.CRAW`) developed on
+  the phone into an editable log copy (see Known limitations).
+- 📱 **Fits the screen:** the picture follows the project's shape (16:9, 9:16, 4:3 …) and its height is kept per
+  shape; in landscape the divider between the picture and the timeline can be dragged (double tap = back). Interface
+  size *Normal*, *Compact* or *Small* and a full screen without the system bars in **Settings → Appearance**.
 - ⚡ **Performance:** proxies, pre-rendering of heavy parts, render cache, HDR and 10-bit.
-- 🔒 **Private:** nothing leaves the phone: speech recognition and all processing run locally; the network is only used to
-  download speech models and sound packs you ask for.
+- 🔒 **Private:** nothing leaves the phone: speech recognition and all processing run locally, and Klipp collects no
+  usage data. The network is only used to download the speech models you ask for.
+
+## 🔬 Experimental features
+
+Turn them on in **Settings → Experimental**. They are off by default; while off, Klipp is the advanced editor on
+tracks, as before. Turning them on or off, or switching between them, never changes the project: the same clips,
+tracks, effects and undo history in every mode.
+
+- 🐣 **Simple mode:** a second, beginner face on the same editor. The clips as a strip of thumbnails (tap to select,
+  drag the edges to trim, hold and drag to reorder, swipe down to cut), and five buttons: **Add**, **Sounds** (sound packs, text
+  to speech, ducking under speech, fade out at the end), **Text** (four title styles, 3 s, 5 s or the whole clip),
+  **Filter** (look, exposure, contrast, warmth, saturation – for one clip or all) and **Format** (the video's size and
+  orientation). **Save video** exports in *Good*
+  (Full HD) or *Best* (4K) and can share straight away. Everything in it is an advanced-mode function: work done in
+  advanced mode that simple mode has no control for is kept and shown as a mark on the clip. Details in
+  [`docs/simple-mode.md`](docs/simple-mode.md).
+- 🧲 **Magnetic timeline:** V1 is the storyline. Clips close up when one is deleted or trimmed and make room when one
+  is inserted; clips on the other tracks are connected to the storyline clip they hang on and follow it – also through
+  speed changes and freeze frames. From the source: connect, insert, overwrite or replace (the new clip keeps its own
+  length). Lift a clip from the storyline, overwrite into it or replace it with a gap clip; disconnect a clip's
+  connected clips so they stay put; group connected clips into one connected storyline. Sound effects and voice-overs
+  are connected below the storyline on a free track. **Position** mode overwrites instead: moves, trims and Delete leave
+  gap clips and nothing ripples. It can be chosen for advanced mode; simple mode always edits on it.
+
+Turned on, the same page chooses simple or advanced mode and, for advanced mode, tracks or the magnetic timeline. Both
+may still change between versions – feedback in Issues is welcome.
+
+## 💛 Support Klipp
+
+Klipp is free, open source and ad-free, built in my spare time. If you enjoy it and want to support further
+development, any contribution is greatly appreciated!
+
+<p>
+<a href="https://www.paypal.me/gendutklipp"><img src="https://img.shields.io/badge/Donate-PayPal-00457C?style=for-the-badge&logo=paypal&logoColor=white" alt="Donate with PayPal" height="50"></a>
+</p>
 
 ## 📁 Project layout
 
 - `app/` – the Android app (Compose, Media3 for playback and export)
 - `rust/` – `klipp-bridge`, the JNI bridge to FilmCraft (`Session::execute`)
-- `third_party/` – Media3 effect (modified), whisper.cpp (trimmed), the Silero VAD model – see `THIRD_PARTY.md`
+- `app/src/main/cpp/` – the JNI wrappers for whisper.cpp and the RAW developers (built by Gradle with CMake)
+- `third_party/` – Media3 effect, transformer and ExoPlayer (modified), whisper.cpp (trimmed), the Cinematic RAW Studio
+  and MotionCam decoders – see `THIRD_PARTY.md`
+- `tools/` – the FFmpeg build, the spektrafilm table export, the regression run (`tools/regress`), the source package
 
 ## 🌍 Languages
 
@@ -144,8 +212,8 @@ app language can be chosen per app in the system settings (Android 13+).
 
 ## 🎞️ Video layers
 
-- **Export:** Media3 Transformer with the multi-layer compositor (`LayerCompositor`): V3 → V2 → V1 plus cross dissolve
-  layers, titles and captions as overlays (`TimedOverlay`), templates and animations in `Titles.kt`.
+- **Export:** Media3 Transformer with the multi-layer compositor (`LayerCompositor`): the top video track down to V1
+  plus cross dissolve layers, titles and captions as overlays (`TimedOverlay`), templates and animations in `Titles.kt`.
 - **Preview:** Media3's CompositionPlayer doesn't support multiple video sequences yet, so the main player shows the
   bottom layer and `UpperLayers` draws the upper layers (their own muted ExoPlayers in a TextureView, synced to the
   playhead), titles and captions on top. While you drag a slider, `LivePreview` draws a still frame.
@@ -171,7 +239,15 @@ Requirements: Android Studio (or SDK + JDK 21), Rust (rustup), Android NDK.
    RUSTFLAGS="--remap-path-prefix=$HOME=~" cargo ndk -t arm64-v8a --platform 29 -o ../app/src/main/jniLibs build --release
    ```
 
-3. Open the project in Android Studio and run, or build from the terminal:
+3. Build the ProRes import's library (FFmpeg's ProRes decoder + Klipp's wrapper, `libklipp_prores.so`) into the same
+   folder – it downloads the pinned FFmpeg release and checks its SHA-256 (a minute or two; CI builds it too):
+
+   ```
+   tools/ffmpeg/build.sh
+   ```
+
+4. Open the project in Android Studio and run, or build from the terminal (Gradle builds the C++ parts – whisper.cpp
+   and the RAW developers – itself):
 
    ```
    ./gradlew assembleDebug
@@ -195,6 +271,15 @@ replace an installed Klipp.
 
 ## ⚠️ Known limitations
 
+- MotionCam RAW `.mcraw` video: in the video picker, tap **MotionCam RAW** and choose MotionCam's folder once (usually
+  `Documents/MotionCam`). Klipp develops each take on the GPU into a 10-bit HEVC log copy with its sound; a quick
+  half-size copy goes on the timeline first and the full one replaces it by itself. The **RAW** chip at the start of
+  the Color page's node chain develops it again with another log or exposure index. MotionCam clips start with an OpenDRT node
+  from the log they are developed into, as CRAW clips do, and stand as they were shot (portrait, landscape or turned
+  round). Thanks to Paulo Gonçalves ([@utalpt](https://github.com/utalpt)) for
+  the developer this is built on.
+- A film over the whole picture already makes the finished picture: an OpenDRT in its node or after it does nothing
+  (the Color page says so). Put OpenDRT before the film, or set the film to Effects only.
 - Cinematic RAW Studio `.CRAW` video opens through **Import → Files app** on devices with a compatible
   10-bit HEVC encoder. Klipp develops an editable log copy with AAC audio when present and keeps the source
   linked. The editing copy is scaled to fit the encoder when needed. Use **CRAW development** on the Color
@@ -205,16 +290,24 @@ replace an installed Klipp.
 - vivo Log has no published specification; its curve was measured and its colors fitted to vivo's own vivo Log →
   Rec.709 LUT.
 - Speech recognition runs on the CPU (the GPU path was tried and dropped: unstable drivers, slower on phones).
+- HLG export works, but the preview on the phone stays SDR.
+- DJI D-Log M has no published curve and is not offered as an input yet (D-Log and D-Log2 are).
+- Motion blur's motion analysis stays on the phone that made it: a project package opened on another phone offers
+  to analyze the clip again (until then the blur follows the camera only).
+- Exports are saved in Movies/Klipp, or in a folder chosen under **Save to** in the export dialog.
 
 ## 🧪 Tests
 
 - Rust (the bridge against real files): `KLIPP_TEST_MEDIA=<folder> cargo test --release` – the folder needs
-  `klipp_a.mp4`, `klipp_b.mp4` and `tal.m4a`; the workflow shows how to generate them with ffmpeg.
+  `klipp_a.mp4`, `klipp_b.mp4`, `tal.m4a`, `three.mov` and `df_noise.wav`; the workflow shows how to generate them with
+  ffmpeg.
 - Kotlin (gestures, snapping, ripple, the Rust → Kotlin contract, video layers, properties, screenshots):
   `./gradlew testDebugUnitTest` and `./gradlew recordRoborazziDebug`
 - GPU (on a connected phone): the film and the grade nodes rendered by the phone's GPU, as playback runs them, against
   the CPU path: `./gradlew connectedGpuTestAndroidTest`. They run in their own app (`se.gendut.klipp.gputest`), so
   the installed Klipp and its projects are never touched.
+- Regression run (on a connected phone, through the app's agent bridge): frame-exact playback and export checks in a
+  project of their own – see `tools/regress/README.md`.
 
 The FilmCraft version is pinned in `rust/Cargo.toml` (`rev`). Update it deliberately.
 
@@ -236,10 +329,11 @@ Parts from other projects:
   `app/src/main/assets/spektrafilm/SPEKTRAFILM_LICENSE.txt`. The spectral upsampling tables behind the film tables are
   Klipp's own (`tools/spectra`, after Jakob & Hanika 2019).
 - **OpenDRT** (Jed Smith, https://github.com/jedypod/open-display-transform) – GPL-3.0, in `engine/OpenDrt.kt`.
-- **motioncam-decoder** (MotionCam, https://github.com/mirsadm/motioncam-decoder) – Apache-2.0, fetched at a pinned commit
-  and built into `libklipp_mcraw.so` (Klipp Lab, reading .mcraw), with the MIT-licensed JSON for Modern C++ and SIMDe
-  headers it includes.
-- **FilmCraft** (the editing engine, Rust), **Media3** (Apache-2.0), **whisper.cpp** (MIT).
+- **FilmCraft** (the editing engine, Rust), **Media3** (Apache-2.0), **whisper.cpp** (MIT), **FFmpeg** (LGPL-2.1+,
+  only its ProRes decoder and MOV reading/writing, for the ProRes import).
+- **DeepFilterNet** (noise reduction and speech enhance), **MediaPipe** and **YuNet** (face following), **Beat This!**
+  (beat markers), **ONNX Runtime** (word edges, beat markers), **Silero VAD**, the **Cinematic RAW Studio** and
+  **MotionCam** decoders – licenses in `THIRD_PARTY.md`.
 - **Media3 effect** (Apache-2.0) as source code in `third_party/media3-effect`, modified so that the whole video chain
   computes in floating point (RGBA16F) – see `third_party/media3-effect/KLIPP.md`.
 - **Media3 transformer** (Apache-2.0) as source code in `third_party/media3-transformer`, modified for live playback's cuts

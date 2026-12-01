@@ -10,6 +10,11 @@
         <item quantity="one">%1$d klipp importerat</item>
         <item quantity="other">%1$d klipp importerade</item>
     </plurals>
+    <plurals name="projectcontroller_clips_added">
+        <item quantity="one">%1$d klipp lagt på tidslinjen</item>
+        <item quantity="other">%1$d klipp lagda på tidslinjen</item>
+    </plurals>
+    <string name="projectcontroller_undo_add_to_timeline">Lägg på tidslinjen</string>
     <string name="projectcontroller17u_added">Lagt på tidslinjen: %1$d</string>
     <string name="projectcontroller17u_undo_add">Lägg på tidslinjen</string>
     <string name="projectcontroller_import_failed">Import misslyckades: %1$s</string>
@@ -23,6 +28,7 @@
     <string name="projectcontroller_edit_failed">Redigeringen misslyckades</string>
     <string name="projectcontroller_generic_failed">Det gick inte</string>
     <string name="projectcontroller_sync_lock_blocks_ripple">Synklåst spår hindrar ripple – lås upp spåret</string>
+    <string name="projectcontroller_gap_left_sync">Tomrummet ligger kvar – ett synklåst spår hindrar ripple</string>
     <string name="projectcontroller_track_locked">Spåret är låst</string>
     <string name="projectcontroller_freeze_failed">Frysbilden gick inte: %1$s</string>
     <string name="projectcontroller_read_project_failed">Kunde inte läsa projektet: %1$s</string>
@@ -82,6 +88,8 @@
     <string name="projectcontroller_sync_failed">Kunde inte synka på ljudet: %1$s</string>
     <string name="projectcontroller_import_project_failed">Kunde inte importera projektet: %1$s</string>
     <string name="projectcontroller_not_a_package">filen är inte ett Klipp-projekt</string>
+    <string name="projectcontroller_import_no_space">det finns inte tillräckligt med ledigt utrymme på telefonen för att packa upp det (det behöver ungefär filens storlek, med 100 MB över)</string>
+    <string name="projectcontroller_package_too_large">projektet är för stort för ett Klipp-projektpaket</string>
     <string name="projectcontroller_duplicate_failed">Kunde inte kopiera projektet: %1$s</string>
     <string name="projectcontroller_open_another_first">Öppna ett annat projekt först</string>
     <string name="projectcontroller_change_failed">Kunde inte ändra: %1$s</string>
@@ -103,9 +111,11 @@
     <string name="projectcontroller_transition_failed">Övergången gick inte: %1$s</string>
     <string name="projectcontroller_add_clip_first">Lägg in ett klipp först</string>
     <string name="projectcontroller_default_title">Titel</string>
-    <string name="projectcontroller_title_no_track_covered">Ingen plats för en titel vid spelhuvudet: det översta videospåret (V3) används här. Flytta spelhuvudet, eller flytta eller korta klippet på V3.</string>
-    <string name="projectcontroller_title_no_track_room">Inget ledigt videospår ovanför bilden under titelns %1$s s. Flytta spelhuvudet eller gör plats på ett spår ovanför bilden.</string>
-    <string name="projectcontroller_title_no_track_locked">Det lediga videospåret ovanför bilden är låst. Lås upp det eller flytta spelhuvudet.</string>
+    <string name="projectcontroller_title_top_busy">Ingen plats för en titel vid spelhuvudet: det översta videospåret (V%1$d) används under titelns %2$s s, och en sekvens har högst %3$d videospår. Flytta spelhuvudet eller gör plats på V%1$d.</string>
+    <string name="projectcontroller_title_top_locked">Det översta videospåret (V%1$d) är låst, och en sekvens har högst %2$d videospår. Lås upp det för att lägga till en titel.</string>
+    <string name="projectcontroller_undo_title">Ny titel</string>
+    <string name="projectcontroller_undo_add_track">Lägg till spår</string>
+    <string name="projectcontroller_undo_delete_track">Ta bort spår</string>
     <string name="projectcontroller_title_failed">Kunde inte skapa titeln: %1$s</string>
     <string name="projectcontroller_new_caption">Ny undertext</string>
     <string name="projectcontroller_caption_exists">Det finns redan en undertext vid spelhuvudet</string>
@@ -122,6 +132,7 @@
     <string name="projectcontroller_undo_remove_media">Ta bort media</string>
     <string name="projectcontroller_undo_overwrite">Skriv över</string>
     <string name="projectcontroller_undo_insert">Infoga</string>
+    <string name="projectcontroller_undo_sequence_settings">Sekvensinställningar</string>
     <string name="projectcontroller_undo_move">Flytta</string>
     <string name="projectcontroller_undo_trim">Trimma</string>
     <string name="projectcontroller_undo_reverse">Baklänges</string>
@@ -132,6 +143,7 @@
     <string name="projectcontroller_undo_roll">Rulla</string>
     <string name="projectcontroller_undo_clean_slivers">Rensa små bitar</string>
     <string name="projectcontroller_undo_speed_ramp">Hastighetsramp</string>
+    <string name="projectcontroller_undo_speed">Fart</string>
     <string name="projectcontroller_undo_duck_music">Ducka musik</string>
     <string name="projectcontroller_undo_remove_ducking">Ta bort duckning</string>
     <string name="projectcontroller_undo_voiceover">Voice-over</string>

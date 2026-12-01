@@ -3,12 +3,16 @@ package se.gendut.klipp
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.media3.common.MimeTypes
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -29,12 +33,12 @@ import se.gendut.klipp.engine.Support
 class ExportDialogTest {
     @get:Rule val rule = createComposeRule()
 
-    private class Phone(val maxShort: Map<String, Int>) : EncoderInfo {
+    private class Phone(val maxShort: Map<String, Int>, hdrOk: Boolean = false) : EncoderInfo {
         override val codecs get() = maxShort.keys.toList()
         override fun size(mime: String, w: Int, h: Int) = if (minOf(w, h) <= (maxShort[mime] ?: 0)) Support.YES else Support.NO
         override fun rate(mime: String, w: Int, h: Int, fps: Double) = Support.YES
         override fun tenBit(mime: String) = Support.NO
-        override val hdr = Support.NO
+        override val hdr = if (hdrOk) Support.YES else Support.NO
     }
 
     @Test fun exportCantBeStartedForWhatCantBeMade() {
@@ -52,5 +56,62 @@ class ExportDialogTest {
         rule.onNodeWithTag("exp:summary").assertTextContains("HEVC", substring = true)
         rule.onNodeWithTag("exp:go").assertIsEnabled().performClick()
         assertEquals(MimeTypes.VIDEO_H264, started?.codec)
+    }
+
+    /** Simple mode's Save video: Good or Best, and the two big buttons – to the gallery, or saved and shared. */
+    @Test fun simpleSaveVideoSavesOrShares() {
+        var started: ExportSettings? = null
+        var shared: ExportSettings? = null
+        rule.setContent {
+            KlippTheme {
+                androidx.compose.runtime.CompositionLocalProvider(LocalSimple provides true) {
+                    ExportDialog(ExportSettings(), "film", 1920, 1080, 30.0, 10.0, false, null, anyTenBit = false,
+                        caps = Phone(mapOf(MimeTypes.VIDEO_H264 to 2160, MimeTypes.VIDEO_H265 to 2160)), onDismiss = {}, onShare = { s, _ -> shared = s }) { s, _ -> started = s }
+                }
+            }
+        }
+        rule.waitForIdle()
+        rule.onNodeWithTag("exp:quality:GOOD").performScrollTo().performClick()
+        rule.onNodeWithTag("exp:share").performScrollTo().assertIsEnabled().assertIsDisplayed().performClick()
+        rule.waitForIdle()
+        // a Full HD project: Good is its own size, nothing blown up
+        assertEquals(0, shared?.height)
+        rule.onNodeWithTag("exp:quality:BEST").performScrollTo().performClick()
+        rule.onNodeWithTag("exp:go").performScrollTo().performClick()
+        rule.waitForIdle()
+        assertEquals(se.gendut.klipp.engine.ExportPreset.QUALITY, se.gendut.klipp.engine.ExportPreset.of(started!!, 1920, 1080, 30.0, Phone(mapOf(MimeTypes.VIDEO_H264 to 2160, MimeTypes.VIDEO_H265 to 2160))))
+    }
+
+    /** The colour chips show what will be made: a saved HDR or HLG choice that can't apply to this project shows SDR. */
+    private fun colourChips(saved: ExportSettings, other: String) {
+        rule.setContent {
+            KlippTheme { ExportDialog(saved, "film", 1920, 1080, 30.0, 10.0, hdrPossible = false, hdrBlocked = null, anyTenBit = false,
+                caps = Phone(mapOf(MimeTypes.VIDEO_H264 to 2160, MimeTypes.VIDEO_H265 to 2160)), hlgReady = false, onDismiss = {}) { _, _ -> } }
+        }
+        rule.onNodeWithTag("expTab:2").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("exp:sdr").assertIsSelected()
+        rule.onNodeWithTag(other).assertIsNotSelected()
+    }
+
+    @Test fun savedHdrWithoutHdrClipsShowsSdr() = colourChips(ExportSettings(hdr = true), "exp:hdr")
+    @Test fun savedHlgThatCantBeMadeShowsSdr() = colourChips(ExportSettings(hlg = true), "exp:hlg")
+
+    /** A saved HLG choice: Best compatibility makes an 8-bit H.264 SDR file, not HEVC HLG; with HLG on it isn't offered as chosen. */
+    @Test fun bestCompatibilityTurnsHlgOff() {
+        var started: ExportSettings? = null
+        rule.setContent {
+            KlippTheme { ExportDialog(ExportSettings(hlg = true, codec = MimeTypes.VIDEO_H265), "film", 1080, 1920, 25.0, 10.0, hdrPossible = false, hdrBlocked = null,
+                anyTenBit = false, caps = Phone(mapOf(MimeTypes.VIDEO_H264 to 2160, MimeTypes.VIDEO_H265 to 2160), hdrOk = true), hlgReady = true, onDismiss = {}) { s, _ -> started = s } }
+        }
+        rule.waitForIdle()
+        rule.onNodeWithTag("exp:summary").assertTextContains("HLG", substring = true)
+        rule.onNodeWithTag("exp:preset").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("exp:preset:COMPATIBLE").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("exp:summary").assertTextContains("H.264", substring = true)
+        val text = rule.onNodeWithTag("exp:summary").fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.Text].joinToString()
+        org.junit.Assert.assertFalse(text, "HLG" in text)
     }
 }

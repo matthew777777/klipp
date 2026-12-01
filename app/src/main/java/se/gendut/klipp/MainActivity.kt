@@ -38,13 +38,13 @@ class MainActivity : ComponentActivity() {
         AppLife.starts++
     }
 
-    // Klipp Lab: full screen again when the app comes back (the system shows the bars for dialogs and other apps)
+    // the export's end is said on a screen the user sees; ended while none was resumed, it waits as a notice
+    // full screen again when the app comes back (the system shows the bars for dialogs and other apps)
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) Ui17u.applyBars(this)
+        if (hasFocus) UiLook.applyBars(this)
     }
 
-    // the export's end is said on a screen the user sees; ended while none was resumed, it waits as a notice
     override fun onResume() {
         super.onResume()
         se.gendut.klipp.engine.ExportJobs.watching = true
@@ -63,6 +63,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // simple or advanced: first, before anything else writes a setting (a phone that used Klipp before stays advanced)
+        runCatching {
+            val info = packageManager.getPackageInfo(packageName, 0)
+            AppPrefs.initMode(applicationContext, updated = info.lastUpdateTime > info.firstInstallTime,
+                hasProjects = java.io.File(filesDir, "projekt").list()?.isNotEmpty() == true)
+        }
         se.gendut.klipp.engine.Perf.init(applicationContext)
         se.gendut.klipp.engine.GlStill.init(applicationContext)
         se.gendut.klipp.engine.FrameSnap.init(applicationContext)
@@ -85,11 +91,14 @@ class MainActivity : ComponentActivity() {
         se.gendut.klipp.engine.BlankFrame.init(applicationContext)
         cutDiagnostics(intent)
         se.gendut.klipp.engine.Reversals.init(applicationContext)
+        se.gendut.klipp.engine.ProRes.init(applicationContext)
         se.gendut.klipp.engine.AudioRenders.init(applicationContext)
         se.gendut.klipp.engine.RenderCache.init(applicationContext)
         se.gendut.klipp.engine.Fonts.init(applicationContext)
+        Type.init(applicationContext)
         se.gendut.klipp.engine.WindowTracker.density = AppPrefs.trackDensity(applicationContext)
         se.gendut.klipp.engine.WindowTracker.followSize = AppPrefs.trackFollowSize(applicationContext)
+        se.gendut.klipp.engine.WindowTracker.faces = AppPrefs.trackFaces(applicationContext)
         se.gendut.klipp.engine.Spektra.init(applicationContext)
         // theme and haptics from settings (before anything is drawn)
         AppPrefs.apply(applicationContext)

@@ -28,7 +28,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -85,7 +84,10 @@ import kotlin.math.roundToInt
 
 /** LUT in the selected node (this clip only). The LUT is applied after the node's other adjustments. */
 @Composable
-fun NodeLutEditor(n: GradeNode, onLive: (GradeNode) -> Unit, onCommit: (GradeNode) -> Unit, onImport: (((String) -> Unit) -> Unit)?, preview: LutPreview? = null, filmBefore: Boolean = false) {
+fun NodeLutEditor(n: GradeNode, onLive: (GradeNode) -> Unit, onCommit: (GradeNode) -> Unit, onImport: (((String) -> Unit) -> Unit)?, preview: LutPreview? = null, filmBefore: Boolean = false,
+                  logHint: se.gendut.klipp.engine.OpenDrt.Input? = null,
+                  /** The node's OpenDRT does nothing: a whole film renders the picture before it (ClipGrade.afterFilm). */
+                  drtIgnored: Boolean = false) {
     // the LUT is read (and OpenDRT baked, 33³ points) on a background thread before the node is committed – never on the main thread
     val bake = rememberCoroutineScope()
     val pending = androidx.compose.runtime.remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
@@ -104,10 +106,10 @@ fun NodeLutEditor(n: GradeNode, onLive: (GradeNode) -> Unit, onCommit: (GradeNod
             stringResource(R.string.colortools_lut_intro),
             color = K.OnSurfaceVar, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
         )
-        // Klipp Lab: the LUTs as a strip of preview cards in groups, several imported or deleted at once (LutBrowser)
+        // the LUTs as a strip of preview cards in groups, several imported or deleted at once (LutBrowser)
         LutBrowser(
             selected = n.lut,
-            onPick = { name -> onCommit(if (name == null) n.copy(lut = null) else n.copy(lut = name, lutMix = if (n.lut == null) 1f else n.lutMix)) },
+            onPick = { name -> onCommit(lutPicked(n, name)) },
             preview = preview,
             onImport = onImport?.let { imp -> { imp { name -> onCommit(n.copy(lut = name, lutMix = 1f)) } } },
             modifier = Modifier.padding(vertical = 4.dp),
@@ -118,7 +120,7 @@ fun NodeLutEditor(n: GradeNode, onLive: (GradeNode) -> Unit, onCommit: (GradeNod
                 // with OpenDRT the LUT is baked together with the transform – it is rebuilt when the finger lifts
                 onLive = { if (n.drt == null) onLive(n.copy(lutMix = it)) }) { onCommit(n.copy(lutMix = it)) }
         }
-        DrtEditor(n, onCommit, filmBefore)
+        DrtEditor(n, onCommit, filmBefore, logHint, drtIgnored)
     }
 }
 
@@ -127,7 +129,7 @@ fun NodeLutEditor(n: GradeNode, onLive: (GradeNode) -> Unit, onCommit: (GradeNod
  * color rendering. Applied after the node's adjustments and LUT – put it in the last node for an "output transform".
  */
 @Composable
-private fun DrtEditor(n: GradeNode, onCommit: (GradeNode) -> Unit, filmBefore: Boolean = false) {
+private fun DrtEditor(n: GradeNode, onCommit: (GradeNode) -> Unit, filmBefore: Boolean = false, logHint: se.gendut.klipp.engine.OpenDrt.Input? = null, ignored: Boolean = false) {
     val d = n.drt
     SectionTitle(stringResource(R.string.colortools_drt_title))
     // Klipp Lab: an earlier node has a film - this OpenDRT is left out (see ClipGrade.afterFilm)
@@ -139,10 +141,17 @@ private fun DrtEditor(n: GradeNode, onCommit: (GradeNode) -> Unit, filmBefore: B
         stringResource(R.string.colortools_drt_intro),
         color = K.OnSurfaceVar, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
     )
+    // on, but left out: a whole film before it (or in this node) already renders the picture for the display
+    if (ignored && d != null) Text(
+        stringResource(R.string.colortools_drt_after_film),
+        color = K.Error, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp).testTag("drt:ignored"),
+    )
     Row(Modifier.padding(horizontal = 14.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         ToggleChip(stringResource(R.string.colortools_off), d == null, { onCommit(n.copy(drt = null)) }, Modifier.testTag("drt:off"))
-        ToggleChip(stringResource(R.string.colortools_on), d != null, { if (d == null) onCommit(n.copy(drt = se.gendut.klipp.engine.Drt())) }, Modifier.testTag("drt:on"))
+        // (turned on: from the log curve the camera says it recorded in, when it says one – CameraLog)
+        ToggleChip(stringResource(R.string.colortools_on), d != null, { if (d == null) onCommit(n.copy(drt = SimpleGrade.drtFor(logHint?.key))) }, Modifier.testTag("drt:on"))
     }
+    LogSuggestion(logHint, d?.input) { k -> d?.let { onCommit(n.copy(drt = it.copy(input = k))) } }
     if (d == null) return
     fun set(nd: se.gendut.klipp.engine.Drt) = onCommit(n.copy(drt = nd))
     SubLabel(stringResource(R.string.colortools_shot_in))
@@ -183,7 +192,9 @@ fun FilmEditor(n: GradeNode, onCommit: (GradeNode) -> Unit, onLive: ((GradeNode)
                /** A held card: the node with that film (null on release) – the color page's still shows it (see [GradeState.liveNode]). */
                onHold: ((GradeNode?) -> Unit)? = null,
                /** Klipp Lab: the clip's own log curve (its EI chip's input), the film's input when it is turned on. */
-               clipInput: String? = null) {
+               clipInput: String? = null,
+               /** The log curve the clip's camera says it recorded in (CameraLog): the film's input when nothing else says. */
+               logHint: se.gendut.klipp.engine.OpenDrt.Input? = null) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     se.gendut.klipp.engine.Spektra.init(ctx)
     // baking (36,000 points through the whole chain) on a background thread; only the latest is committed. Not tied
@@ -220,9 +231,10 @@ fun FilmEditor(n: GradeNode, onCommit: (GradeNode) -> Unit, onLive: ((GradeNode)
             ToggleChip(stringResource(R.string.colortools_on), f != null, { if (f == null) commit(n.copy(film = n.filmOff?.let { o ->
                 // Klipp Lab: a film kept off in Rec.709 on a log clip comes back on the clip's log
                 if (clipInput != null && o.input == se.gendut.klipp.engine.OpenDrt.Input.REC709.key) o.copy(input = clipInput) else o
-            } ?: se.gendut.klipp.engine.Film(input = clipInput ?: se.gendut.klipp.engine.OpenDrt.Input.REC709.key), filmOff = null)) }, Modifier.testTag("film:on"))
+            } ?: se.gendut.klipp.engine.Film(input = clipInput ?: logHint?.key ?: se.gendut.klipp.engine.OpenDrt.Input.REC709.key), filmOff = null)) }, Modifier.testTag("film:on"))
             if (baking || warming) Text(stringResource(R.string.colortools_computing), color = K.Outline, fontSize = 12.sp, modifier = Modifier.testTag("film:baking"))
         }
+        LogSuggestion(logHint, f?.input) { k -> f?.let { commit(n.copy(film = it.copy(input = k))) } }
         if (f != null) {
             val idx = se.gendut.klipp.engine.Spektra.index
             fun set(nf: se.gendut.klipp.engine.Film) = commit(n.copy(film = nf))
@@ -474,6 +486,20 @@ private val FILM_FORMATS get() = listOf(
     70f to Str.t(R.string.colortools_format_medium),
 )
 
+/**
+ * The log curve the camera's metadata names ([se.gendut.klipp.engine.CameraLog]): said under the on/off switch, and
+ * offered as one tap when the node's input is something else ([current] null = the node is off: only said – turning
+ * it on starts from it).
+ */
+@Composable
+private fun LogSuggestion(log: se.gendut.klipp.engine.OpenDrt.Input?, current: String?, onUse: (String) -> Unit) {
+    if (log == null) return
+    hint(stringResource(R.string.colortools_log_detected, log.label))
+    if (current != null && current != log.key) Row(Modifier.padding(horizontal = 14.dp, vertical = 2.dp)) {
+        ToggleChip(stringResource(R.string.colortools_log_use, log.label), false, { onUse(log.key) }, Modifier.testTag("logHint:use"))
+    }
+}
+
 @Composable
 private fun hint(text: String) = Text(text, color = K.OnSurfaceVar, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 18.dp, vertical = 2.dp))
 
@@ -704,9 +730,9 @@ fun WindowEditor(clip: Long, n: GradeNode, gs: GradeState, onLive: (GradeNode) -
                 if (busy) {
                     PillButton(stringResource(R.string.colortools_cancel), { TrackService.cancel() }, Modifier.testTag("win:trackCancel"), icon = Ic.Close, filled = false)
                 } else {
-                    PillButton(if (w.track != null) stringResource(R.string.colortools_retrack) else stringResource(R.string.colortools_track_object), {
+                    PillButton(if (w.track != null) stringResource(R.string.colortools_retrack) else stringResource(if (se.gendut.klipp.engine.WindowTracker.faces) R.string.colortools_track_face else R.string.colortools_track_object), {
                         colorClip?.let { TrackService.start(ctx, gs, it, n.id, playhead(), seek) }
-                    }, Modifier.testTag("win:track"), icon = Ic.Target)
+                    }, Modifier.testTag("win:track"), icon = if (se.gendut.klipp.engine.WindowTracker.faces) Ic.Face else Ic.Target)
                     if (w.track != null) PillButton(stringResource(R.string.colortools_remove_tracking), { TrackService.clouds.remove(clip to n.id); gs.correctTrack = false; set(w.copy(track = null)) }, Modifier.testTag("win:trackClear"), icon = Ic.Delete, filled = false)
                 }
             }
@@ -1119,6 +1145,9 @@ object StabService {
     var target by androidx.compose.runtime.mutableStateOf<Long?>(null)
         private set
     var message by androidx.compose.runtime.mutableStateOf<String?>(null)
+    /** The work running (or last run) analyzes for motion blur, not for stabilization: its card shows the meter and the message. */
+    var forBlur by androidx.compose.runtime.mutableStateOf(false)
+        private set
     private val scope = kotlinx.coroutines.MainScope()
     private var job: kotlinx.coroutines.Job? = null
 
@@ -1131,12 +1160,22 @@ object StabService {
         target = c.id
         progress = 0f
         message = null
+        forBlur = blurOnly
         job = scope.launch {
             try {
                 val t0 = System.nanoTime()
                 // whole-image motion frame by frame (new points in every frame, across the whole image)
-                val path = se.gendut.klipp.engine.WindowTracker.cameraPath(ctx, uri, lo, hi) { p -> scope.launch { progress = p } }
-                if (blurOnly) { gs.set(c.id, gs.of(c.id).copy(mblur = se.gendut.klipp.engine.MotionBlur(path.withSmooth(0f)))); return@launch }
+                if (blurOnly) {
+                    // motion blur: the camera path and the motion of every part of the picture, from the same frames
+                    val id = se.gendut.klipp.engine.MotionFlow.newId()
+                    val (path, w) = se.gendut.klipp.engine.WindowTracker.cameraPath(ctx, uri, lo, hi,
+                        flow = { rot -> se.gendut.klipp.engine.MotionFlow.Writer(se.gendut.klipp.engine.MotionFlow.file(ctx, id), rot) }) { p -> scope.launch { progress = p } }
+                    val saved = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { w?.close() == true }
+                    val shutter = gs.of(c.id).mblur?.shutter ?: 180f
+                    gs.set(c.id, gs.of(c.id).copy(mblur = se.gendut.klipp.engine.MotionBlur(path.withSmooth(0f), shutter, if (saved) id else null)))
+                    return@launch
+                }
+                val path = se.gendut.klipp.engine.WindowTracker.cameraPath(ctx, uri, lo, hi) { p -> scope.launch { progress = p } }.first
                 val st = se.gendut.klipp.engine.Stabilization(path.withSmooth(0f), strength, mode, maxZoom)
                 // the path is solved (and the zoom computed) here, not when the first frame is drawn
                 val aspect = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { aspectOf(ctx, uri) } ?: (16f / 9f)
@@ -1145,10 +1184,10 @@ object StabService {
                 message = Str.t(R.string.colortools_stabilized, path.end - path.t0, (System.nanoTime() - t0) / 1e9, (z - 1f) * 100f) +
                     (if (z >= st.maxZoom - 0.001f && st.maxZoom > 1f) " " + Str.t(R.string.colortools_stab_zoom_cap) else "")
             } catch (e: kotlinx.coroutines.CancellationException) {
-                message = Str.t(R.string.colortools_stab_cancelled)
+                message = Str.t(if (blurOnly) R.string.colortools_motion_blur_cancelled else R.string.colortools_stab_cancelled)
                 throw e
             } catch (e: Throwable) {
-                message = Str.t(R.string.colortools_stab_failed, e.message ?: e.javaClass.simpleName)
+                message = Str.t(if (blurOnly) R.string.colortools_motion_blur_failed else R.string.colortools_stab_failed, e.message ?: e.javaClass.simpleName)
             } finally {
                 progress = null
                 target = null
@@ -1178,16 +1217,19 @@ fun StabilizeCard(gs: GradeState, clip: ColorClip, blurOnly: Boolean = false, st
     val haptics = rememberHaptics()
     val st = gs.of(clip.id).stab
     val busy = StabService.target == clip.id
+    // (which card the running analysis belongs to: its meter and its message are shown there)
+    val stabBusy = busy && !StabService.forBlur
+    val blurBusy = busy && StabService.forBlur
     if (!blurOnly) PanelCard(Modifier.padding(top = 12.dp), title = stringResource(R.string.colortools_stabilization)) {
-        if (st == null && !busy) {
+        if (st == null && !stabBusy) {
             Text(stringResource(R.string.colortools_stab_intro),
                 color = K.OnSurfaceVar, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 18.dp, vertical = 2.dp))
         }
         val p = StabService.progress
-        if (busy && p != null) {
+        if (stabBusy && p != null) {
             androidx.compose.material3.LinearProgressIndicator(progress = { p }, Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp), color = K.Primary)
             PillButton(stringResource(R.string.colortools_cancel), { StabService.cancel() }, Modifier.padding(horizontal = 14.dp, vertical = 4.dp).testTag("stab:cancel"), icon = Ic.Close, filled = false)
-        } else {
+        } else if (!busy) {
             androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 PillButton(if (st == null) stringResource(R.string.colortools_stabilize_clip) else stringResource(R.string.colortools_restabilize), { haptics.confirm(); StabService.start(ctx, gs, clip, st?.strength ?: 0.6f, st?.mode ?: 0, st?.maxZoom ?: 1.2f) },
                     Modifier.testTag("stab:start"), icon = Ic.Target)
@@ -1216,37 +1258,60 @@ fun StabilizeCard(gs: GradeState, clip: ColorClip, blurOnly: Boolean = false, st
             PropSlider(stringResource(R.string.colortools_max_zoom), (st.maxZoom - 1f) * 100, 0f, 40f, 20f, { "%.0f %%".format(it) }, "stabZoom", lane = false,
                 onLive = {}) { apply(st.withMaxZoom(1f + it / 100)) }
         }
-        StabService.message?.takeIf { !busy }?.let { Text(it, color = K.OnSurfaceVar, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 18.dp, vertical = 2.dp).testTag("stab:msg")) }
+        StabService.message?.takeIf { !busy && !StabService.forBlur }?.let { Text(it, color = K.OnSurfaceVar, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 18.dp, vertical = 2.dp).testTag("stab:msg")) }
     }
     val mb = gs.of(clip.id).mblur
     if (!stabOnly) PanelCard(Modifier.padding(top = 12.dp), title = stringResource(R.string.colortools_motion_blur)) {
+        // the analysis running: how far it has come, and a way out
+        val p = StabService.progress
+        if (blurBusy && p != null) {
+            Text(stringResource(R.string.colortools_motion_blur_analyzing, (p * 100).toInt().coerceIn(0, 100)), color = K.OnSurface, fontSize = 13.sp,
+                modifier = Modifier.padding(horizontal = 18.dp).padding(top = 6.dp).testTag("mblur:progress"))
+            androidx.compose.material3.LinearProgressIndicator(progress = { p }, Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp), color = K.Primary)
+            PillButton(stringResource(R.string.colortools_cancel), { StabService.cancel() }, Modifier.padding(horizontal = 14.dp, vertical = 4.dp).testTag("mblur:cancel"), icon = Ic.Close, filled = false)
+        }
         if (mb == null) {
             Text(stringResource(R.string.colortools_motion_blur_intro),
                 color = K.OnSurfaceVar, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 18.dp, vertical = 2.dp))
             if (!busy) PillButton(stringResource(R.string.colortools_motion_blur_add), {
                 haptics.tick()
-                // a stabilized clip's camera path is already known
-                if (st != null) gs.set(clip.id, gs.of(clip.id).copy(mblur = se.gendut.klipp.engine.MotionBlur(st.path)))
-                else StabService.start(ctx, gs, clip, 0f, blurOnly = true)
+                // (also for a stabilized clip, whose camera path is known: the blur follows every part of the picture)
+                StabService.start(ctx, gs, clip, 0f, blurOnly = true)
             }, Modifier.padding(horizontal = 14.dp, vertical = 6.dp).testTag("mblur:add"), icon = Ic.Target)
         } else {
+            // made before the blur followed every part of the picture (or its analysis is not on this phone): offered again
+            val flowHere = remember(mb.flow) { mb.flow?.let { se.gendut.klipp.engine.MotionFlow.file(ctx, it).isFile } == true }
+            if (!flowHere && !busy) {
+                Text(stringResource(R.string.colortools_motion_blur_camera_only), color = K.OnSurfaceVar, fontSize = 12.sp,
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 2.dp).testTag("mblur:cameraOnly"))
+                PillButton(stringResource(R.string.colortools_motion_blur_analyze), { haptics.tick(); StabService.start(ctx, gs, clip, 0f, blurOnly = true) },
+                    Modifier.padding(horizontal = 14.dp, vertical = 6.dp).testTag("mblur:analyze"), icon = Ic.Target, filled = false)
+            }
             PropSlider(stringResource(R.string.colortools_shutter_angle), mb.shutter, se.gendut.klipp.engine.MotionBlur.MIN_SHUTTER, se.gendut.klipp.engine.MotionBlur.MAX_SHUTTER, 180f, { "%.0f°".format(it) }, "mblurShutter", lane = false,
                 onLive = {}) { gs.set(clip.id, gs.of(clip.id).copy(mblur = mb.withShutter(it))) }
-            PillButton(stringResource(R.string.colortools_remove), { haptics.tick(); gs.set(clip.id, gs.of(clip.id).copy(mblur = null)) },
+            if (!blurBusy) PillButton(stringResource(R.string.colortools_remove), { haptics.tick(); gs.set(clip.id, gs.of(clip.id).copy(mblur = null)) },
                 Modifier.padding(horizontal = 14.dp, vertical = 6.dp).testTag("mblur:remove"))
         }
+        StabService.message?.takeIf { !busy && StabService.forBlur }?.let { Text(it, color = K.OnSurfaceVar, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 18.dp, vertical = 2.dp).testTag("mblur:msg")) }
     }
 }
 
 
 /** How many points the tracker follows: normal, dense, very dense (saved; used by every tracking in the app). */
 @Composable
-fun TrackDensityRow() {
+fun TrackDensityRow(/** Offer Follow: Object / Face (corner pins follow surfaces: points only). */ follow: Boolean = true) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
+    // what to follow: points on any object, or a face (found anew in every frame – keeps up with a turning head)
+    val faces = follow && se.gendut.klipp.engine.WindowTracker.faces
+    if (follow) Text(stringResource(R.string.colortools_track_follow), color = K.OnSurfaceVar, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 16.dp, top = 8.dp))
+    if (follow) ConnectedToggleGroup(listOf(stringResource(R.string.colortools_follow_object), stringResource(R.string.colortools_follow_face)),
+        if (faces) 1 else 0, { i -> AppPrefs.setTrackFaces(ctx, i == 1) },
+        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp), tag = { "trackFollow:$it" }, icons = listOf(Ic.Target, Ic.Face))
+    if (faces) Text(stringResource(R.string.colortools_follow_face_hint), color = K.Outline, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 18.dp))
     var d by remember { mutableStateOf(se.gendut.klipp.engine.WindowTracker.density) }
     val ds = se.gendut.klipp.engine.WindowTracker.DENSITIES
-    Text(stringResource(R.string.colortools_track_points), color = K.OnSurfaceVar, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 16.dp, top = 8.dp))
-    ConnectedToggleGroup(listOf(stringResource(R.string.colortools_points_normal), stringResource(R.string.colortools_points_dense), stringResource(R.string.colortools_points_very_dense)),
+    if (!faces) Text(stringResource(R.string.colortools_track_points), color = K.OnSurfaceVar, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 16.dp, top = 8.dp))
+    if (!faces) ConnectedToggleGroup(listOf(stringResource(R.string.colortools_points_normal), stringResource(R.string.colortools_points_dense), stringResource(R.string.colortools_points_very_dense)),
         ds.indexOfFirst { kotlin.math.abs(it - d) < 0.01f }.coerceAtLeast(0), { i -> d = ds[i]; AppPrefs.setTrackDensity(ctx, ds[i]) },
         Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp), tag = { "trackPts:$it" })
     // size: follow the object's size, or keep it (a turning head reads as shrinking to a point tracker)

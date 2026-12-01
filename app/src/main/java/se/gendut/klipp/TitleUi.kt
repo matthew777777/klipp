@@ -26,7 +26,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -209,11 +208,11 @@ private val TitleTemplate.desc: Int get() = when (this) {
 internal fun newTitleLook(t: TitleTemplate, anim: TitleAnim): TitleLook =
     TitleLook(t, anim, shadow = if (t == TitleTemplate.FREE) se.gendut.klipp.engine.TitleShadow.OFF else null)
 
-/** A template as a tile: a still of it and its name; selected = the accent's container. */
+/** A template as a tile: a still of it and its name; selected = the accent. */
 @Composable
 private fun TemplateRow(t: TitleTemplate, anim: TitleAnim, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val src = remember { MutableInteractionSource() }
-    val bg by animateColorAsState(if (selected) K.PrimaryContainer else K.Surface, label = "tb")
+    val bg by animateColorAsState(if (selected) K.Primary else K.Surface, label = "tb")
     Column(
         modifier.pressPop(src, 0.97f)
             .clip(RoundedCornerShape(16.dp)).background(bg)
@@ -223,8 +222,8 @@ private fun TemplateRow(t: TitleTemplate, anim: TitleAnim, selected: Boolean, mo
     ) {
         // a still – only the big preview above plays
         TitlePreview(newTitleLook(t, anim), "", Modifier.fillMaxWidth(), playing = false)
-        Text(t.label, color = if (selected) K.PrimarySoft else K.OnSurface, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, modifier = Modifier.padding(start = 4.dp, top = 6.dp))
-        Text(stringResource(t.desc), color = K.OnSurfaceVar, fontSize = 11.sp, maxLines = 1, modifier = Modifier.padding(start = 4.dp, bottom = 2.dp))
+        Text(t.label, color = if (selected) K.OnPrimary else K.OnSurface, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, modifier = Modifier.padding(start = 4.dp, top = 6.dp))
+        Text(stringResource(t.desc), color = if (selected) K.OnPrimary.copy(alpha = 0.8f) else K.OnSurfaceVar, fontSize = 11.sp, maxLines = 1, modifier = Modifier.padding(start = 4.dp, bottom = 2.dp))
     }
 }
 
@@ -248,7 +247,7 @@ private fun TitleFields(template: TitleTemplate, lines: List<String>, placeholde
                 BasicTextField(
                     value = lines.joinToString("\n"),
                     onValueChange = { onChange(it.split('\n')) },
-                    textStyle = TextStyle(color = K.OnSurface, fontSize = 15.sp),
+                    textStyle = TextStyle(color = K.OnSurface, fontSize = 15.sp, fontFamily = Type.Plain),
                     cursorBrush = SolidColor(K.Primary),
                     modifier = Modifier.weight(1f).height(if (template == TitleTemplate.ROLL) 140.dp else 72.dp)
                         .clip(RoundedCornerShape(14.dp)).background(K.SurfaceHigh).padding(horizontal = 14.dp, vertical = 12.dp).testTag("titleField:0"),
@@ -424,7 +423,7 @@ internal fun CaptionsWrite(state: EditorState, backend: PropsBackend) {
         modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
     BasicTextField(
         value = state.captionDraft, onValueChange = { state.captionDraft = it },
-        textStyle = TextStyle(color = K.OnSurface, fontSize = 16.sp), cursorBrush = SolidColor(K.Primary),
+        textStyle = TextStyle(color = K.OnSurface, fontSize = 16.sp, fontFamily = Type.Plain), cursorBrush = SolidColor(K.Primary),
         modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth().height(96.dp).clip(RoundedCornerShape(14.dp))
             .background(K.SurfaceHigh).padding(14.dp).testTag("captionWriteText"),
         decorationBox = { inner ->
@@ -436,7 +435,7 @@ internal fun CaptionsWrite(state: EditorState, backend: PropsBackend) {
     )
     // which track the line goes to – always said (a new one is made, with a name of its own, when there is none)
     val tracks = backend.captionTracks
-    CaptionTrackPicker(state, backend, tracks, captionShownTrack(tracks, state.captionTrack), stringResource(R.string.captiontracks_target))
+    CaptionTrackPicker(state, backend, tracks, captionEditTrack(state, tracks), stringResource(R.string.captiontracks_target))
     SectionLabel(stringResource(R.string.titleui_caps_import_title))
     Text(stringResource(R.string.titleui_caps_import_hint), color = K.OnSurfaceVar, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
     PillButton(stringResource(R.string.titleui_import_captions), { haptics.tick(); backend.importCaptions() },
@@ -449,7 +448,7 @@ internal fun CaptionWriteButton(state: EditorState, backend: PropsBackend) {
     val haptics = rememberHaptics()
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val tracks = backend.captionTracks
-    val target = captionShownTrack(tracks, state.captionTrack)
+    val target = captionEditTrack(state, tracks)
     // where the line goes: at the playhead, as long as set, shortened to end where the next caption on the track starts
     val slot = captionWriteSlot(state.captions, target, state.playhead, AppPrefs.captionSeconds(ctx).toFloat(), 0.3f)
     Column(Modifier.fillMaxWidth().background(K.Surface).padding(horizontal = 16.dp, vertical = 6.dp)) {
@@ -482,7 +481,7 @@ internal fun CaptionWriteButton(state: EditorState, backend: PropsBackend) {
 /** Its own recomposition scope: only the button follows the playhead, not the whole panel. */
 @Composable
 private fun AddAtPlayhead(state: EditorState, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
-    BigButton(stringResource(R.string.titleui_add_at, formatTc(state.playhead)), onClick, color = K.PrimaryContainer, textColor = K.PrimarySoft, modifier = modifier, enabled = enabled)
+    BigButton(stringResource(R.string.titleui_add_at, formatTc(state.playhead)), onClick, color = K.Primary, textColor = K.OnPrimary, modifier = modifier, enabled = enabled)
 }
 
 /** The title's part of Properties: template, animation, text, size and color – changes show in the picture immediately. */
@@ -545,6 +544,8 @@ fun TitleSection(state: EditorState, p: ClipProps, backend: PropsBackend, tab: I
             ColorPicker(p.textColor and 0xFFFFFF, "titleColor",
                 onLive = { c -> state.setLive((state.live?.takeIf { it.id == p.id } ?: p).copy(textColor = c)) },
             ) { c -> backend.setTitle(p.id, color = c); scope.launch { state.endLive() } }
+            // (simple mode: the template, size, color and font – the rest of the look stays as the template or advanced mode made it)
+            if (state.simple) { TitleFontRow(look.font) { commit(look.copy(font = it)) }; return@PanelCard }
             PropSlider(stringResource(R.string.titleui_text_opacity), look.opacity * 100f, 0f, 100f, 100f, { "%.0f %%".format(it) }, "titleOpacity", lane = false,
                 onLive = { live(look.copy(opacity = it / 100f)) }) { commit(look.copy(opacity = it / 100f)) }
             TitleFontRow(look.font) { commit(look.copy(font = it)) }
@@ -563,6 +564,7 @@ fun TitleSection(state: EditorState, p: ClipProps, backend: PropsBackend, tab: I
                     SpringChip(l, look.align == k, { commit(look.copy(align = k)) }, Modifier.testTag("title:align:$k"))
             }
             }
+            if (state.simple) return
             if (look.template != TitleTemplate.ROLL) PanelCard(Modifier.padding(top = 10.dp)) { TitlePlateSection(look, ::live, ::commit) }
             PanelCard(Modifier.padding(top = 10.dp)) {
             Row(Modifier.fillMaxWidth().padding(end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -583,7 +585,8 @@ fun TitleSection(state: EditorState, p: ClipProps, backend: PropsBackend, tab: I
             AnimChips(look.template, look.anim) { backend.setTitle(p.id, look = look.copy(anim = it).encode()) }
             if (look.template == TitleTemplate.ROLL) Text(stringResource(R.string.titleui_roll_no_anim), color = K.OnSurfaceVar, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
         }
-        2 -> LocalGradeState.current?.let { gs -> PanelCard(Modifier.padding(top = 10.dp)) { FollowSection(state, p, gs) }; PanelCard(Modifier.padding(top = 10.dp)) { PinSection(state, p, gs) } }
+        // (simple mode places the title by hand only: following and pinning are advanced mode's – a badge when set)
+        2 -> if (!state.simple) LocalGradeState.current?.let { gs -> PanelCard(Modifier.padding(top = 10.dp)) { FollowSection(state, p, gs) }; PanelCard(Modifier.padding(top = 10.dp)) { PinSection(state, p, gs) } }
         else -> {}
     }
 }
@@ -708,7 +711,7 @@ private fun AutoCaptionsCard(controller: se.gendut.klipp.engine.ProjectControlle
             val old = controller.captionTracks.filter { it.name == autoName }.sumOf { it.count }
             var confirm by remember { mutableStateOf(false) }
             PillButton(stringResource(R.string.titleui_generate_captions), { haptics.confirm(); if (old > 0) confirm = true else ac.start(ctx, controller, model, pick.language, track) },
-                Modifier.padding(horizontal = 14.dp, vertical = 6.dp).testTag("asr:start"), icon = Ic.Subs)
+                Modifier.padding(horizontal = 14.dp, vertical = 6.dp).testTag("asr:start"), icon = Ic.Subs, on = true)
             if (confirm) androidx.compose.material3.AlertDialog(
                 onDismissRequest = { confirm = false },
                 title = { Text(stringResource(R.string.titleui_replace_auto_title)) },

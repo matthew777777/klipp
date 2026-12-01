@@ -132,6 +132,14 @@ class Engine {
         @JvmStatic external fun nativeTrackDensity(h: Long, d: Float)
         @JvmStatic external fun nativeTrackFrame(h: Long, buf: java.nio.ByteBuffer, offset: Int, rowStride: Int, pixelStride: Int, srcW: Int, srcH: Int, reset: Boolean, cx: Float, cy: Float, rx: Float, ry: Float, shape: Int): FloatArray?
         @JvmStatic external fun nativeMotionFrame(h: Long, buf: java.nio.ByteBuffer, offset: Int, rowStride: Int, pixelStride: Int, srcW: Int, srcH: Int): FloatArray?
+        // dense optical flow for motion blur (rust/src/flow.rs)
+        @JvmStatic external fun nativeFlowNew(w: Int, h: Int): Long
+        @JvmStatic external fun nativeFlowFree(h: Long)
+        @JvmStatic external fun nativeFlowFrame(h: Long, buf: java.nio.ByteBuffer, offset: Int, rowStride: Int, pixelStride: Int, srcW: Int, srcH: Int): FloatArray?
+        @JvmStatic external fun nativeFlowFinish(h: Long): FloatArray?
+        @JvmStatic external fun nativeFaceNew(w: Int, h: Int, rotation: Int): Long
+        @JvmStatic external fun nativeFaceFree(h: Long)
+        @JvmStatic external fun nativeFaceFrame(h: Long, buf: java.nio.ByteBuffer, offset: Int, rowStride: Int, pixelStride: Int, srcW: Int, srcH: Int, reset: Boolean, cx: Float, cy: Float, rx: Float, ry: Float): FloatArray?
     }
 
     private external fun nativeNew(): Long
@@ -157,7 +165,30 @@ data class MediaInfo(
     val offline: Boolean = false,
     /** Words in the item's transcript (0 = none). */
     val words: Int = 0,
-)
+    /** What the file is: "movie", "audio" (sound only), "still" (a picture), "sequence" (numbered pictures), "synthetic". */
+    val kind: String = if (hasVideo) "movie" else "audio",
+    /** The video's codec, the container, the file's size (bytes) and the video's bitrate (bits/s), when known. */
+    val codec: String? = null,
+    val container: String? = null,
+    val fileSize: Long? = null,
+    val bitrate: Long? = null,
+    /** The first sound stream: codec, sample rate (Hz) and channels (0 = none). */
+    val audioCodec: String? = null,
+    val sampleRate: Int = 0,
+    val channels: Int = 0,
+) {
+    /** A picture (not a video): it lasts as long as it is made on the timeline. */
+    val still: Boolean get() = kind == "still"
+    /** The media panel's kind: video, picture or sound. */
+    val panelKind: MediaKindFilter get() = when {
+        still -> MediaKindFilter.IMAGES
+        hasVideo -> MediaKindFilter.VIDEO
+        else -> MediaKindFilter.AUDIO
+    }
+}
+
+/** The media panel's filter. */
+enum class MediaKindFilter { ALL, VIDEO, IMAGES, AUDIO }
 
 /** A bin in the media panel. */
 data class BinSnap(val id: Long, val name: String, val parent: Long?)
@@ -194,6 +225,20 @@ data class ClipSnap(
     val group: Long? = null,
     /** The engine's color label name (see ClipLabel). */
     val label: String? = null,
+    /** Audio clips: the file's audio stream the clip plays (0 = the first) – see AudioChannels. */
+    val audioStream: Int = 0,
+    /** Audio clips: the stream's channels the clip plays (0-based; one = mono, two = left/right; empty = the first two). */
+    val sourceChannels: List<Int> = emptyList(),
+    /**
+     * Set when the clip plays from a file made from its item's ([Reversals], [AudioRenders]): the item whose file's
+     * streams [audioStream] counts (the made file keeps that file's first audio track).
+     */
+    val layoutItem: Long? = null,
+    /**
+     * The track's effects this clip plays after its own, when not the track's (null): a clip whose file holds the
+     * track's rendered effects too plays only the track's effects after them ([AudioRenders.rewrite]).
+     */
+    val trackAfx: List<AfxSnap>? = null,
 ) {
     /**
      * The source time (s in the file) shown at timeline time [t] – freeze frame, reverse and speed included
@@ -388,16 +433,16 @@ fun Snapshot.playable(): Snapshot {
     val q = sequence ?: return this
     val anyOff = !(q.video + q.audio).all { t -> t.clips.all { it.enabled } }
     val anyRev = Reversals.any && (q.video + q.audio).any { t -> t.clips.any { it.reverse && it.hold == null } }
-    val anyAr = AudioRenders.any && q.audio.any { t -> t.clips.any { AudioRenders.hasRendered(it) } }
+    val anyAr = AudioRenders.any && q.audio.any { t -> t.clips.any { AudioRenders.hasRendered(it, t) } }
     if (!anyOff && !anyRev && !anyAr) return this
     fun TrackSnap.on(audio: Boolean): TrackSnap {
         val rev = anyRev && clips.any { it.reverse }
-        val ar = audio && anyAr && clips.any { AudioRenders.hasRendered(it) }
+        val ar = audio && anyAr && clips.any { AudioRenders.hasRendered(it, this) }
         if (clips.all { it.enabled } && !rev && !ar) return this
         val off = clips.filter { !it.enabled }.mapTo(HashSet()) { it.id }
         return copy(
             clips = clips.filter { it.enabled }.let { cl -> if (rev) cl.map { Reversals.rewrite(it, audio) } else cl }
-                .let { cl -> if (ar) cl.map { AudioRenders.rewrite(it) } else cl },
+                .let { cl -> if (ar) cl.map { AudioRenders.rewrite(it, this) } else cl },
             transitions = transitions.filter { x -> (x.from == null || x.from !in off) && (x.to == null || x.to !in off) },
         )
     }
@@ -443,6 +488,14 @@ data class Snapshot(
                     bin = if (it.isNull("bin") || !it.has("bin")) null else it.optLong("bin"),
                     offline = it.optBoolean("offline"),
                     words = it.optInt("words"),
+                    kind = it.optString("kind").ifEmpty { if (it.optBoolean("hasVideo")) "movie" else "audio" },
+                    codec = it.optString("codec").takeIf { s -> s.isNotEmpty() && !it.isNull("codec") },
+                    container = it.optString("container").takeIf { s -> s.isNotEmpty() && !it.isNull("container") },
+                    fileSize = if (it.isNull("fileSize") || !it.has("fileSize")) null else it.optLong("fileSize"),
+                    bitrate = if (it.isNull("bitrate") || !it.has("bitrate")) null else it.optLong("bitrate"),
+                    audioCodec = it.optString("audioCodec").takeIf { s -> s.isNotEmpty() && !it.isNull("audioCodec") },
+                    sampleRate = it.optInt("sampleRate"),
+                    channels = it.optInt("channels"),
                 )
             }
             val seq = o.optJSONObject("sequence")?.let { q ->
@@ -464,6 +517,8 @@ data class Snapshot(
                                 hold = c.dbl("hold"),
                                 group = if (c.isNull("group") || !c.has("group")) null else c.optLong("group"),
                                 label = c.optString("label").ifBlank { null },
+                                audioStream = c.optInt("audioStream", 0),
+                                sourceChannels = c.optJSONArray("sourceChannels")?.let { a -> (0 until a.length()).map { a.optInt(it) } }.orEmpty(),
                                 kf = c.optJSONObject("kf")?.let { o ->
                                     o.keys().asSequence().associateWith { k ->
                                         o.optJSONArray(k).list { j ->

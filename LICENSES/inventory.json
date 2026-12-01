@@ -19,7 +19,7 @@
    "notices": [
     "LICENSES/texts/GPL-3.0.txt"
    ],
-   "included_in": "the whole app (classes*.dex, resources, lib/arm64-v8a/libklipp_bridge.so's JNI bridge, libklipp_whisper.so's JNI glue)",
+   "included_in": "the whole app (classes*.dex, resources, lib/arm64-v8a/libklipp_bridge.so's JNI bridge, libklipp_whisper.so's JNI glue, libklipp_prores.so's JNI wrapper)",
    "files": [
     "assets/gap/*",
     "assets/yuvcheck/*"
@@ -42,7 +42,59 @@
    ],
    "included_in": "libklipp_craw.so",
    "status": "verified",
-   "notes": "Unmodified decoder and clip reader sources from the Cinematic RAW Studio Android app's pinned copy."
+   "notes": "Decoder and clip reader sources (identical to the Cinematic RAW Studio Android app's pinned copy), modified for Klipp: bounds checks in Reader.cpp, a frame size limit in Decoder.cpp and a checked lens shading allocation in Clip.cpp (see third_party/craw/SOURCE.md)."
+  },
+  {
+   "id": "motioncam-decoder",
+   "component": "motioncam-decoder (MotionCam's .mcraw decoder library)",
+   "version": "b931ec0e2466c8217c49f13df925531b78f76e33",
+   "kind": "vendored-source",
+   "category": "native",
+   "origin": "https://github.com/mirsadm/motioncam-decoder",
+   "license": "Apache-2.0",
+   "copyright": "© 2023 MotionCam",
+   "notices": [
+    "LICENSES/third-party/motioncam-decoder/LICENSE",
+    "LICENSES/repo/third_party/motioncam-decoder/KLIPP.md"
+   ],
+   "changes": "None to the source. Trimmed to lib/ and the headers it includes (third_party/motioncam-decoder/KLIPP.md); app/src/main/cpp/CMakeLists.txt builds lib/Decoder.cpp, RawData.cpp and RawData_Legacy.cpp with Klipp's own JNI layer (mcraw_jni.cpp).",
+   "included_in": "lib/arm64-v8a/libklipp_mcraw.so",
+   "status": "verified",
+   "notes": "Reading MotionCam .mcraw files (the MotionCam RAW import)."
+  },
+  {
+   "id": "nlohmann-json",
+   "component": "JSON for Modern C++ (nlohmann/json, header-only)",
+   "version": "3.11.3",
+   "kind": "vendored-source",
+   "category": "native",
+   "origin": "https://github.com/nlohmann/json",
+   "license": "MIT",
+   "copyright": "© 2013-2023 Niels Lohmann",
+   "notices": [
+    "LICENSES/third-party/motioncam-decoder/nlohmann-json-LICENSE.txt"
+   ],
+   "changes": "None.",
+   "included_in": "lib/arm64-v8a/libklipp_mcraw.so",
+   "status": "verified",
+   "notes": "motioncam-decoder's thirdparty/nlohmann/json.hpp (third_party/motioncam-decoder/thirdparty)."
+  },
+  {
+   "id": "simde",
+   "component": "SIMDe - SIMD Everywhere (header-only; x86 SSE2/SSE4.1 on ARM)",
+   "version": "as in motioncam-decoder b931ec0",
+   "kind": "vendored-source",
+   "category": "native",
+   "origin": "https://github.com/simd-everywhere/simde",
+   "license": "MIT",
+   "copyright": "© 2015-2023 Evan Nemerson and the SIMDe contributors (listed in the notice)",
+   "notices": [
+    "LICENSES/third-party/motioncam-decoder/simde-LICENSE.txt"
+   ],
+   "changes": "None; only the headers RawData.cpp includes are kept.",
+   "included_in": "lib/arm64-v8a/libklipp_mcraw.so",
+   "status": "verified",
+   "notes": "motioncam-decoder's thirdparty/simde (third_party/motioncam-decoder/thirdparty)."
   },
   {
    "id": "media3-vendored",
@@ -100,6 +152,26 @@
    "included_in": "lib/arm64-v8a/libc++_shared.so",
    "status": "verified",
    "notes": "Same build id as the NDK's sysroot copy (the APK's copy is stripped by the build). Shipped as its own shared library, so the LLVM exception for code embedded in object files does not apply: the notice ships."
+  },
+  {
+   "id": "ffmpeg",
+   "component": "FFmpeg (ProRes decoder, PCM decoders, MOV demuxer and muxer)",
+   "version": "9.0.2",
+   "kind": "vendored-source",
+   "category": "code",
+   "origin": "https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz (SHA-256 8c385028…e002e)",
+   "license": "LGPL-2.1-or-later",
+   "copyright": "© the FFmpeg developers; jrevdct.c © 1991, 1992 Thomas G. Lane (Independent JPEG Group)",
+   "notices": [
+    "LICENSES/third-party/ffmpeg/COPYING.LGPLv2.1",
+    "LICENSES/third-party/ffmpeg/LICENSE.md",
+    "LICENSES/third-party/ffmpeg/CREDITS",
+    "LICENSES/third-party/ffmpeg/SOURCE.txt"
+   ],
+   "changes": "None to FFmpeg's files. Built from the unmodified release tarball by tools/ffmpeg/build.sh with only the components the ProRes import needs (--disable-everything; no --enable-gpl, --enable-nonfree or --enable-version3).",
+   "included_in": "lib/arm64-v8a/libklipp_prores.so",
+   "status": "verified",
+   "notes": "Linked statically with Klipp's GPL wrapper into one library; the corresponding source (FFmpeg's tarball, Klipp's wrapper and build script) is in every source package, so the library can be rebuilt with a modified FFmpeg (LGPL-2.1 §6, docs/licensing.md). Includes libavcodec/jrevdct.c (IJG): the IJG credit is in SOURCE.txt."
   },
   {
    "id": "spektrafilm-code",
@@ -248,6 +320,102 @@
    "included_in": "assets/silero-vad-v6.2.0.bin",
    "status": "verified",
    "notes": "Byte-identical to ggml-silero-v6.2.0.bin (sha256 2aa269b7…6987). Its MIT notice was not shipped before 2026-11-18."
+  },
+  {
+   "id": "yunet",
+   "component": "YuNet face detector (2023mar)",
+   "version": "2023mar (opencv/face_detection_yunet 3cc26e7)",
+   "kind": "model",
+   "category": "rust",
+   "origin": "https://github.com/ShiqiYu/libfacedetection.train · https://huggingface.co/opencv/face_detection_yunet",
+   "license": "MIT",
+   "copyright": "© 2020 Shiqi Yu",
+   "notices": [
+    "LICENSES/third-party/yunet/LICENSE",
+    "LICENSES/third-party/yunet/SOURCE.txt"
+   ],
+   "included_in": "lib/arm64-v8a/libklipp_bridge.so (rust/models/face_detection_yunet_2023mar.onnx, compiled in)",
+   "status": "verified",
+   "notes": "Input size made dynamic (shape metadata only); weights unchanged – see SOURCE.txt."
+  },
+  {
+   "id": "beat-this",
+   "component": "Beat This! (small0 checkpoint, ONNX)",
+   "version": "small0 (jenila-ai/beat-this-small0-onnx a1e1e4a)",
+   "kind": "model",
+   "category": "assets",
+   "origin": "https://github.com/CPJKU/beat_this · https://huggingface.co/jenila-ai/beat-this-small0-onnx",
+   "license": "MIT",
+   "copyright": "© 2024 Institute of Computational Perception, JKU Linz",
+   "notices": [
+    "LICENSES/third-party/beat-this/LICENSE",
+    "LICENSES/third-party/beat-this/SOURCE.txt"
+   ],
+   "files": [
+    "assets/beat_this_small0.onnx"
+   ],
+   "included_in": "assets/beat_this_small0.onnx",
+   "status": "verified",
+   "notes": "Byte-identical to the Hugging Face file (sha256 1dbbac9e…7517)."
+  },
+  {
+   "id": "face-landmarker",
+   "component": "MediaPipe Face Landmarker model (BlazeFace short range, Face Mesh V2, Blendshape V2)",
+   "version": "float16/1 (sha256 64184e22…c9ff)",
+   "kind": "model",
+   "category": "assets",
+   "origin": "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task · https://huggingface.co/litert-community/MediaPipe-FaceLandmarker",
+   "license": "Apache-2.0",
+   "copyright": "© Google LLC",
+   "notices": [
+    "LICENSES/texts/Apache-2.0.txt",
+    "LICENSES/third-party/mediapipe/SOURCE.txt"
+   ],
+   "files": [
+    "assets/face_landmarker.task"
+   ],
+   "included_in": "assets/face_landmarker.task",
+   "status": "verified",
+   "notes": "Byte-identical to the published file (sha256 64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff, 3758596 bytes; FaceLandmarksModelTest checks it). Not modified."
+  },
+  {
+   "id": "efficientdet-lite0",
+   "component": "EfficientDet-Lite0 object detection model (MediaPipe Object Detector)",
+   "version": "int8/1 (sha256 0720bf24…23bb)",
+   "kind": "model",
+   "category": "assets",
+   "origin": "https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/int8/1/efficientdet_lite0.tflite",
+   "license": "Apache-2.0",
+   "copyright": "© Google LLC",
+   "notices": [
+    "LICENSES/texts/Apache-2.0.txt",
+    "LICENSES/third-party/mediapipe/SOURCE.txt"
+   ],
+   "files": [
+    "assets/efficientdet_lite0.tflite"
+   ],
+   "included_in": "assets/efficientdet_lite0.tflite",
+   "status": "verified",
+   "notes": "Byte-identical to the published file (sha256 0720bf247bd76e6594ea28fa9c6f7c5242be774818997dbbeffc4da460c723bb, 4602795 bytes; FollowPersonTest checks it). Not modified. Only the class \"person\" is used."
+  },
+  {
+   "id": "mediapipe",
+   "component": "MediaPipe Tasks (Vision, Core) – face following",
+   "version": "1.2.3",
+   "kind": "library",
+   "category": "code",
+   "origin": "https://github.com/google-ai-edge/mediapipe · Google Maven com.google.mediapipe:tasks-vision, :tasks-core",
+   "license": "Apache-2.0",
+   "copyright": "© The MediaPipe Authors (Google LLC)",
+   "notices": [
+    "LICENSES/texts/Apache-2.0.txt",
+    "LICENSES/third-party/mediapipe/NOTICE",
+    "LICENSES/third-party/mediapipe/SOURCE.txt"
+   ],
+   "changes": "Usage statistics to Google switched off in the build: TasksStatsLoggerFactory.create calls MediaPipe's no-op TasksStatsDummyLogger instead of TasksStatsProtoLogger (bytecode rewrite, app/build.gradle.kts NoTaskStats), and the Firebase transport libraries are excluded. Otherwise unchanged.",
+   "included_in": "classes*.dex; lib/arm64-v8a/libmediapipe_tasks_jni.so",
+   "status": "verified",
+   "notes": "NOTICE is the AARs' META-INF/NOTICE (identical in tasks-vision and tasks-core 1.2.3), unchanged: the notices of TensorFlow Lite, XNNPACK, Abseil and the other parts compiled into the native library. Its privacy notice (usage metrics) does not apply to Klipp – see SOURCE.txt."
   },
   {
    "id": "ui-icons",
@@ -474,6 +642,45 @@
    "included_in": "only sounds a user downloaded before 2026-11-18, on their phone (not in the APK)",
    "status": "verified",
    "notes": "The Freesound search was removed from Klipp on 2026-11-18 (Freesound's API terms don't cover a paid app). Sounds downloaded before stay listed and usable."
+  },
+  {
+   "id": "font:interface-google-sans-flex",
+   "component": "Google Sans Flex (interface font)",
+   "version": "Version 5.000",
+   "kind": "font",
+   "category": "fonts",
+   "origin": "https://github.com/google/fonts/tree/fa826bb2a3e26df8c1bee99351fc0d039aeed7d2/ofl/googlesansflex",
+   "license": "OFL-1.1",
+   "copyright": "Copyright 2015 The Google Sans Flex Authors (https://github.com/googlefonts/googlesans-flex)",
+   "reserved_font_names": [],
+   "notices": [
+    "LICENSES/third-party/interface-fonts/GoogleSansFlex-OFL.txt",
+    "LICENSES/third-party/interface-fonts/GoogleSansFlex-TRADEMARKS.md",
+    "LICENSES/third-party/interface-fonts/SOURCE.txt"
+   ],
+   "changes": "subset to Latin; instanced: fvar axes ROND,opsz,slnt,wdth,wght -> wght (400-700), wdth (86-100); opsz pinned to 18, slnt 0, ROND 0 - see SOURCE.txt",
+   "included_in": "res/font/google_sans_flex.ttf",
+   "status": "verified",
+   "notes": "All interface text. \"Google Sans Flex\" is a trademark of Google LLC; no Reserved Font Name is declared."
+  },
+  {
+   "id": "font:interface-roboto-flex",
+   "component": "Roboto Flex (interface font, headings)",
+   "version": "Version 3.200",
+   "kind": "font",
+   "category": "fonts",
+   "origin": "https://github.com/google/fonts/tree/fa826bb2a3e26df8c1bee99351fc0d039aeed7d2/ofl/robotoflex",
+   "license": "OFL-1.1",
+   "copyright": "Copyright 2017 The Roboto Flex Project Authors (https://github.com/TypeNetwork/Roboto-Flex)",
+   "reserved_font_names": [],
+   "notices": [
+    "LICENSES/third-party/interface-fonts/RobotoFlex-OFL.txt",
+    "LICENSES/third-party/interface-fonts/SOURCE.txt"
+   ],
+   "changes": "subset to Latin; one static instance: weight 1000, optical size 32, the other axes at their defaults - see SOURCE.txt",
+   "included_in": "res/font/roboto_flex_black.ttf",
+   "status": "verified",
+   "notes": "The large headings (screen and sheet titles, section headings)."
   },
   {
    "id": "font:Inter",
@@ -1149,7 +1356,7 @@
   },
   {
    "id": "font:JetBrainsMono",
-   "component": "JetBrains Mono (title font)",
+   "component": "JetBrains Mono (title font; also the interface's timecodes)",
    "version": "Version 2.211",
    "kind": "font",
    "category": "fonts",
@@ -2790,6 +2997,38 @@
    "status": "verified"
   },
   {
+   "id": "maven:com.google.flogger:flogger",
+   "component": "com.google.flogger:flogger",
+   "version": "0.6",
+   "kind": "maven",
+   "origin": "Maven Central",
+   "homepage": "https://github.com/google/flogger",
+   "license": "Apache-2.0",
+   "evidence": "POM <licenses>",
+   "included_in": "classes*.dex / resources",
+   "distributed": true,
+   "notices": [
+    "LICENSES/texts/Apache-2.0.txt"
+   ],
+   "status": "verified"
+  },
+  {
+   "id": "maven:com.google.flogger:flogger-system-backend",
+   "component": "com.google.flogger:flogger-system-backend",
+   "version": "0.6",
+   "kind": "maven",
+   "origin": "Maven Central",
+   "homepage": "https://github.com/google/flogger",
+   "license": "Apache-2.0",
+   "evidence": "POM <licenses>",
+   "included_in": "classes*.dex / resources",
+   "distributed": true,
+   "notices": [
+    "LICENSES/texts/Apache-2.0.txt"
+   ],
+   "status": "verified"
+  },
+  {
    "id": "maven:com.google.guava:failureaccess",
    "component": "com.google.guava:failureaccess",
    "version": "1.0.2",
@@ -2850,6 +3089,88 @@
    "distributed": true,
    "notices": [
     "LICENSES/texts/Apache-2.0.txt"
+   ],
+   "status": "verified"
+  },
+  {
+   "id": "maven:com.google.mediapipe:tasks-core",
+   "component": "com.google.mediapipe:tasks-core",
+   "version": "1.2.3",
+   "kind": "maven",
+   "origin": "Maven Central",
+   "homepage": "https://github.com/google-ai-edge/mediapipe",
+   "license": "Apache-2.0",
+   "evidence": "POM <licenses>; META-INF/NOTICE in the AAR (also covers the native library)",
+   "included_in": "classes*.dex / resources",
+   "distributed": true,
+   "notices": [
+    "LICENSES/texts/Apache-2.0.txt",
+    "LICENSES/third-party/mediapipe/NOTICE",
+    "LICENSES/third-party/mediapipe/SOURCE.txt"
+   ],
+   "status": "verified"
+  },
+  {
+   "id": "maven:com.google.mediapipe:tasks-vision",
+   "component": "com.google.mediapipe:tasks-vision",
+   "version": "1.2.3",
+   "kind": "maven",
+   "origin": "Maven Central",
+   "homepage": "https://github.com/google-ai-edge/mediapipe",
+   "license": "Apache-2.0",
+   "evidence": "POM <licenses>; META-INF/NOTICE in the AAR",
+   "included_in": "classes*.dex / resources",
+   "distributed": true,
+   "notices": [
+    "LICENSES/texts/Apache-2.0.txt",
+    "LICENSES/third-party/mediapipe/NOTICE",
+    "LICENSES/third-party/mediapipe/SOURCE.txt"
+   ],
+   "status": "verified"
+  },
+  {
+   "id": "maven:com.google.protobuf:protobuf-javalite",
+   "component": "com.google.protobuf:protobuf-javalite",
+   "version": "4.26.1",
+   "kind": "maven",
+   "origin": "Maven Central",
+   "homepage": "https://github.com/protocolbuffers/protobuf",
+   "license": "BSD-3-Clause",
+   "evidence": "POM <licenses> (parent POM protobuf-parent 4.26.1); LICENSE of protocolbuffers/protobuf v26.1",
+   "included_in": "classes*.dex / resources",
+   "distributed": true,
+   "notices": [
+    "LICENSES/third-party/maven/protobuf-javalite-LICENSE.txt"
+   ],
+   "status": "verified"
+  },
+  {
+   "id": "maven:com.microsoft.onnxruntime:onnxruntime-android",
+   "component": "com.microsoft.onnxruntime:onnxruntime-android",
+   "version": "1.32.0",
+   "kind": "maven",
+   "origin": "Maven Central",
+   "homepage": "https://github.com/microsoft/onnxruntime",
+   "license": "MIT",
+   "evidence": "POM <licenses>; native library notices in ThirdPartyNotices.txt of the ONNX Runtime repository",
+   "included_in": "classes*.dex / resources",
+   "distributed": true,
+   "notices": [],
+   "status": "verified"
+  },
+  {
+   "id": "maven:org.checkerframework:checker-compat-qual",
+   "component": "org.checkerframework:checker-compat-qual",
+   "version": "2.5.3",
+   "kind": "maven",
+   "origin": "Maven Central",
+   "homepage": "https://checkerframework.org/",
+   "license": "MIT",
+   "evidence": "POM <licenses>: GPL-2.0 with the classpath exception or MIT; the annotations are MIT (LICENSE.txt of checker-framework 2.5.3) – used under MIT",
+   "included_in": "classes*.dex / resources",
+   "distributed": true,
+   "notices": [
+    "LICENSES/third-party/maven/checker-compat-qual-LICENSE.txt"
    ],
    "status": "verified"
   },

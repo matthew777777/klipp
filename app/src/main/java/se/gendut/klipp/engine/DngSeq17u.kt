@@ -28,8 +28,17 @@ internal object DngSeq17u : RawLib {
 
     @JvmStatic private external fun nativeInfo(fd: Int): String?
     @JvmStatic private external fun nativeDecodeTo(fd: Int, out: ByteBuffer): String?
+    @JvmStatic private external fun nativeInfoAt(fd: Int, at: Long, len: Long): String?
+    @JvmStatic private external fun nativeDecodeToAt(fd: Int, at: Long, len: Long, out: ByteBuffer): String?
 
-    private class Seq(val ctx: Context, val frames: List<Uri>, val sound: Uri?, val info: String)
+    /** A frame: a DNG file, or (Klipp Lab) a DNG stored uncompressed in a ZIP - [at] / [len] within [uri]. */
+    class Frame(val uri: Uri, val at: Long = 0, val len: Long = -1) {
+        fun info(ctx: Context): String? = ctx.contentResolver.openFileDescriptor(uri, "r")?.use { if (len < 0) nativeInfo(it.fd) else nativeInfoAt(it.fd, at, len) }
+        fun decodeTo(ctx: Context, out: ByteBuffer): String? =
+            ctx.contentResolver.openFileDescriptor(uri, "r")?.use { if (len < 0) nativeDecodeTo(it.fd, out) else nativeDecodeToAt(it.fd, at, len, out) }
+    }
+
+    private class Seq(val ctx: Context, val frames: List<Frame>, val sound: Uri?, val info: String)
     private val open = ConcurrentHashMap<Long, Seq>()
     private val ids = AtomicLong(1)
 
@@ -55,18 +64,92 @@ internal object DngSeq17u : RawLib {
         return out
     }
 
+    private class ZipDng(val name: String, val at: Long, val len: Long)
+
+    /**
+     * Klipp Lab: the DNGs in a ZIP and where each one's bytes lie, read from the ZIP's central directory (ZIP64 too) and
+     * each entry's local header. Only stored (uncompressed) entries can be read in place; null when there are none, or
+     * when any DNG in it is compressed.
+     */
+    private fun zipDngs(ctx: Context, uri: Uri): List<ZipDng>? = runCatching {
+        ctx.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+            val ch = java.io.FileInputStream(pfd.fileDescriptor).channel
+            val size = ch.size()
+            fun read(at: Long, n: Int): ByteBuffer {
+                val b = ByteBuffer.allocate(n).order(ByteOrder.LITTLE_ENDIAN)
+                while (b.hasRemaining()) { if (ch.read(b, at + b.position()) <= 0) break }
+                b.flip(); return b
+            }
+            val tailLen = minOf(size, 65_557L).toInt()
+            val tail = read(size - tailLen, tailLen)
+            var e = tailLen - 22
+            while (e >= 0 && tail.getInt(e) != 0x06054b50) e--
+            if (e < 0) return@use null
+            var count = (tail.getShort(e + 10).toInt() and 0xFFFF).toLong()
+            var cdSize = tail.getInt(e + 12).toLong() and 0xFFFFFFFFL
+            var cdOff = tail.getInt(e + 16).toLong() and 0xFFFFFFFFL
+            if (e >= 20 && tail.getInt(e - 20) == 0x07064b50) {
+                val z = read(tail.getLong(e - 20 + 8), 56)
+                if (z.getInt(0) == 0x06064b50) { count = z.getLong(32); cdSize = z.getLong(40); cdOff = z.getLong(48) }
+            }
+            if (cdSize <= 0 || cdSize > 256L shl 20) return@use null
+            val cd = read(cdOff, cdSize.toInt())
+            val out = ArrayList<ZipDng>()
+            var p = 0
+            var n = 0L
+            while (n < count && p + 46 <= cd.limit() && cd.getInt(p) == 0x02014b50) {
+                val method = cd.getShort(p + 10).toInt() and 0xFFFF
+                var comp = cd.getInt(p + 20).toLong() and 0xFFFFFFFFL
+                var plain = cd.getInt(p + 24).toLong() and 0xFFFFFFFFL
+                val nl = cd.getShort(p + 28).toInt() and 0xFFFF
+                val el = cd.getShort(p + 30).toInt() and 0xFFFF
+                val cl = cd.getShort(p + 32).toInt() and 0xFFFF
+                var local = cd.getInt(p + 42).toLong() and 0xFFFFFFFFL
+                val nameBytes = ByteArray(nl); cd.position(p + 46); cd.get(nameBytes)
+                val name = String(nameBytes, Charsets.UTF_8)
+                // ZIP64: the sizes and offset that didn't fit, in this order
+                var x = p + 46 + nl
+                val xEnd = x + el
+                while (x + 4 <= xEnd) {
+                    val id = cd.getShort(x).toInt() and 0xFFFF; val len = cd.getShort(x + 2).toInt() and 0xFFFF
+                    if (id == 0x0001) {
+                        var q = x + 4
+                        if (plain == 0xFFFFFFFFL) { plain = cd.getLong(q); q += 8 }
+                        if (comp == 0xFFFFFFFFL) { comp = cd.getLong(q); q += 8 }
+                        if (local == 0xFFFFFFFFL) { local = cd.getLong(q) }
+                    }
+                    x += 4 + len
+                }
+                if (name.endsWith(".dng", true) && !name.endsWith("/")) {
+                    if (method != 0 || comp != plain) return@use null
+                    val lh = read(local, 30)
+                    if (lh.getInt(0) != 0x04034b50) return@use null
+                    val at = local + 30 + (lh.getShort(26).toInt() and 0xFFFF) + (lh.getShort(28).toInt() and 0xFFFF)
+                    out += ZipDng(name.substringAfterLast('/'), at, plain)
+                }
+                p += 46 + nl + el + cl; n++
+            }
+            out.ifEmpty { null }
+        }
+    }.getOrNull()
+
     /** What a folder holds: its DNG frames (in their names' number order, gaps filled), and its sound file. */
-    class Contents(val frames: List<Uri>, val sound: Uri?, val count: Int, val missing: Int, val bytes: Long)
+    class Contents(val frames: List<Frame>, val sound: Uri?, val count: Int, val missing: Int, val bytes: Long)
 
     fun contents(ctx: Context, dir: Uri): Contents? {
         val top = children(ctx, dir)
         val dngDir = top.firstOrNull { it.dir && it.name.equals(".dng", true) }
-        val files = (if (dngDir != null) children(ctx, dngDir.uri) else top).filter { !it.dir && it.name.endsWith(".dng", true) }
+        val loose = (if (dngDir != null) children(ctx, dngDir.uri) else top).filter { !it.dir && it.name.endsWith(".dng", true) }
+        // Klipp Lab: PhotonCamera's "ZIP" container - the frames stored (uncompressed) in dng.zip beside the sound
+        val zip = if (loose.isNotEmpty()) null else top.firstOrNull { !it.dir && it.name.endsWith(".zip", true) }?.let { z -> zipDngs(ctx, z.uri)?.let { z to it } }
+        val files: List<Child> = loose.ifEmpty { zip?.second?.map { Child(zip.first.uri, it.name, false, it.len) }.orEmpty() }
+        val where: Map<String, Frame> = zip?.second?.associate { it.name to Frame(zip.first.uri, it.at, it.len) }.orEmpty()
+        fun frameOf(f: Child) = where[f.name] ?: Frame(f.uri)
         if (files.isEmpty()) return null
         val sound = top.firstOrNull { !it.dir && it.name.substringAfterLast('.').lowercase() in setOf("flac", "wav", "m4a", "aac", "mp3", "ogg") }?.uri
         fun num(n: String) = Regex("(\\d+)(?!.*\\d)").find(n.substringBeforeLast('.'))?.value?.toLongOrNull()
         val numbered = files.mapNotNull { f -> num(f.name)?.let { it to f } }
-        val frames = ArrayList<Uri>()
+        val frames = ArrayList<Frame>()
         var missing = 0
         if (numbered.size == files.size) {
             val sorted = numbered.sortedBy { it.first }
@@ -74,9 +157,9 @@ internal object DngSeq17u : RawLib {
             for ((n, f) in sorted) {
                 // a dropped frame repeats the one before it (at most a second's worth: a big gap is a different take)
                 if (prev != null && n > prev + 1 && n - prev <= 60) repeat((n - prev - 1).toInt()) { frames += frames.last(); missing++ }
-                frames += f.uri; prev = n
+                frames += frameOf(f); prev = n
             }
-        } else files.sortedBy { it.name }.forEach { frames += it.uri }
+        } else files.sortedBy { it.name }.forEach { frames += frameOf(it) }
         return Contents(frames, sound, files.size, missing, files.sumOf { it.size })
     }
 
@@ -84,7 +167,7 @@ internal object DngSeq17u : RawLib {
     fun openSeq(ctx: Context, dir: Uri): Long {
         if (!available) return 0
         val c = contents(ctx, dir) ?: return 0
-        val first = runCatching { ctx.contentResolver.openFileDescriptor(c.frames.first(), "r")?.use { nativeInfo(it.fd) } }.getOrNull() ?: return 0
+        val first = runCatching { c.frames.first().info(ctx) }.getOrNull() ?: return 0
         val fi = JSONObject(first)
         val fps = fi.optDouble("frameRate", 30.0).takeIf { it in 1.0..1000.0 } ?: 30.0
         val frames = JSONArray()
@@ -108,8 +191,8 @@ internal object DngSeq17u : RawLib {
     override fun info(h: Long): String = open[h]?.info ?: error("DNG folder not open")
     override fun decodeTo(h: Long, index: Int, out: ByteBuffer): String? {
         val s = open[h] ?: return null
-        val u = s.frames.getOrNull(index) ?: return null
-        return runCatching { s.ctx.contentResolver.openFileDescriptor(u, "r")?.use { nativeDecodeTo(it.fd, out) } }.getOrNull()
+        val f = s.frames.getOrNull(index) ?: return null
+        return runCatching { f.decodeTo(s.ctx, out) }.getOrNull()
     }
     override fun emptyBottomRows(h: Long, limit: Int) = 0
 

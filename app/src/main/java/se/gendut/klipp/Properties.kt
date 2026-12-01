@@ -30,7 +30,6 @@ import androidx.compose.foundation.rememberScrollState
 import se.gendut.klipp.engine.ClipGrade
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -70,6 +69,7 @@ import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -103,7 +103,9 @@ fun PropSlider(
     lane: Boolean = true,
     /** The track's color: on a surface of the track's own color (a menu) another one, or the track can't be seen. */
     trackColor: Color = K.SurfaceHighest,
-    /** The track's shape: 1 = even; 2 = the lower part of the range gets more of the track (a wide range like text size). From Klipp 0.22.0 by Flabbjaxaren (b889af4). */
+    /** Off: shown faded and not moved (simple mode, where the value is keyed – the reason is said beside it). */
+    enabled: Boolean = true,
+    /** The track's shape: 1 = even; 2 = the lower part of the range gets more of the track (a wide range like text size). */
     curve: Float = 1f,
     onCommit: (Float) -> Unit,
 ) {
@@ -119,7 +121,7 @@ fun PropSlider(
     val current by rememberUpdatedState(value)
     val live by rememberUpdatedState(onLive)
     val grow by animateFloatAsState(if (dragging) 1f else 0f, spring(0.4f, 600f), label = "grow")
-    Column {
+    Column(if (enabled) Modifier else Modifier.graphicsLayer { alpha = 0.45f }.semantics { disabled() }) {
     Column(Modifier.fillMaxWidth().padding(horizontal = LocalSliderInset.current)) {
         // the name on the left and the value on the right, above the track (the track gets the whole width)
         val nav = anim != null && lane && anim.animated
@@ -136,7 +138,9 @@ fun PropSlider(
         }
         Box(
             Modifier.fillMaxWidth().height(44.dp).testTag("prop:$tag")
-                .pointerInput(min, max, default, curve) {
+                .then(if (enabled) Modifier else Modifier.semantics { disabled() })
+                .pointerInput(min, max, default, enabled, curve) {
+                    if (!enabled) return@pointerInput
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         // the value when the gesture started: live values can be fed back into [value] during the drag
@@ -246,6 +250,7 @@ fun PropertiesPanel(state: EditorState, onClose: () -> Unit) {
     val p = pState.value
     val haptics = rememberHaptics()
     val scope = rememberCoroutineScope()
+    // (pulled down it closes, as Done – the whole sheet moves: see where it is shown)
     Column(Modifier.fillMaxSize().background(K.Bg).testTag("properties")) {
         // a tool group of the clip opened from its toolbar: the group's name above the clip's
         val groupTitle = if (state.inspectGroup == GROUP_PICTURE && p?.isTitle == false && !p.isAudio) stringResource(R.string.design_picture) else null
@@ -264,7 +269,10 @@ fun PropertiesPanel(state: EditorState, onClose: () -> Unit) {
         // keyframes: stopwatch, lane and ◀ ◆ ▶ per property; one zoom for all the clip's lanes, its bar under the lowest
         val kfView = remember(p.id) { KfView() }
         val lowest = (if (p.isAudio) listOf("level") else listOf("position", "scale", "rotation")).lastOrNull { p.kf[it].orEmpty().isNotEmpty() }
-        fun anim(key: String) = AnimUi(
+        // simple mode: no keyframes (no stopwatches or lanes); a keyed value can't be set there and says why
+        val simple = state.simple
+        fun keyed(vararg keys: String) = keys.any { p.kf[it].orEmpty().isNotEmpty() }
+        fun anim(key: String): AnimUi? = if (simple) null else AnimUi(
             key, p.kf[key].orEmpty(), p.clipStart, p.clipEnd, { state.playhead },
             onToggle = { backend.toggleAnimation(p.id, key, state.playhead) },
             onKey = { backend.toggleKeyframe(p.id, key, state.playhead) },
@@ -311,10 +319,13 @@ fun PropertiesPanel(state: EditorState, onClose: () -> Unit) {
                 val g = gsNow?.of(p.id)
                 // stabilization and motion blur need moving video from a file (not an adjustment layer or a freeze frame)
                 val camera = state.clips.firstOrNull { it.id == p.id }?.let { it.kind == ClipKind.VIDEO && !it.hold } == true
-                when (state.inspectGroup) {
+                when {
+                    // simple mode's picture: where it sits (and auto reframe), what of it shows, the camera steadied, the fades
+                    simple -> listOf(ToolTab(stringResource(R.string.design_position), Ic.Center, "propTab:motion", moved), crop) +
+                        (if (!camera) emptyList() else listOf(ToolTab(stringResource(R.string.design_stabilize), Ic.Target, "propTab:stab", g?.stab != null))) + fadeTab
                     // the picture: where it sits, what of it shows, how it lies over what is below, and the camera's
                     // movement (stabilized or smeared)
-                    GROUP_PICTURE -> listOf(
+                    state.inspectGroup == GROUP_PICTURE -> listOf(
                         ToolTab(stringResource(R.string.design_position), Ic.Center, "propTab:motion", moved), crop, blend, key, mask,
                     ) + (if (!camera) emptyList() else listOf(
                         ToolTab(stringResource(R.string.design_stabilize), Ic.Target, "propTab:stab", g?.stab != null),
@@ -325,7 +336,7 @@ fun PropertiesPanel(state: EditorState, onClose: () -> Unit) {
             }
         }
         // (the clip's toolbar can ask for one of the tools: the sheet opens on it)
-        var tab by androidx.compose.runtime.saveable.rememberSaveable(p.isTitle, p.isAudio, state.inspectGroup) {
+        var tab by androidx.compose.runtime.saveable.rememberSaveable(p.isTitle, p.isAudio, state.inspectGroup, simple) {
             mutableStateOf(tabs.indexOfFirst { it.tag == state.openTab }.coerceAtLeast(0))
         }
         LaunchedEffect(state.openTab) { tabs.indexOfFirst { it.tag == state.openTab }.takeIf { it >= 0 }?.let { tab = it; state.openTab = null } }
@@ -335,43 +346,87 @@ fun PropertiesPanel(state: EditorState, onClose: () -> Unit) {
         @Composable fun motion() = PanelCard(Modifier.padding(top = 10.dp), title = stringResource(R.string.properties_motion), trailing = { SpringChip(stringResource(R.string.properties_reset), false, { haptics.confirm(); backend.resetMotion(p.id) }) }) {
             val w = p.seqW.toFloat()
             val h = p.seqH.toFloat()
+            // simple mode: position and scale (rotation, and a title's opacity, only when they are set – nothing is
+            // hidden); keyed ones can't be set there (the reason under them, the keyframes are a badge on the clip)
+            val moving = simple && keyed("position", "scale", "rotation")
             PropSlider(stringResource(R.string.properties_position_x), p.x ?: w / 2, -w / 2, w * 1.5f, w / 2, { "%.0f".format(it) }, "x", anim = anim("position"), lane = false,
-                onLive = { v -> live { it.copy(x = v) } }) { backend.setProps(p.id, x = it); done() }
+                onLive = { v -> live { it.copy(x = v) } }, enabled = !moving) { backend.setProps(p.id, x = it); done() }
             PropSlider(stringResource(R.string.properties_position_y), p.y ?: h / 2, -h / 2, h * 1.5f, h / 2, { "%.0f".format(it) }, "y", anim = anim("position"),
-                onLive = { v -> live { it.copy(y = v) } }) { backend.setProps(p.id, y = it); done() }
+                onLive = { v -> live { it.copy(y = v) } }, enabled = !moving) { backend.setProps(p.id, y = it); done() }
             PropSlider(stringResource(R.string.properties_scale), p.scale, 0f, 400f, 100f, { fmtNum(it, " %") }, "scale", anim = anim("scale"),
-                onLive = { v -> live { it.copy(scale = v) } }) { backend.setProps(p.id, scale = it); done() }
-            PropSlider(stringResource(R.string.properties_rotation), p.rotation, -180f, 180f, 0f, { fmtNum(it, "°") }, "rotation", anim = anim("rotation"),
-                onLive = { v -> live { it.copy(rotation = v) } }) { backend.setProps(p.id, rotation = it); done() }
+                onLive = { v -> live { it.copy(scale = v) } }, enabled = !moving) { backend.setProps(p.id, scale = it); done() }
+            if (!simple || p.rotation != 0f || keyed("rotation")) PropSlider(stringResource(R.string.properties_rotation), p.rotation, -180f, 180f, 0f, { fmtNum(it, "°") }, "rotation", anim = anim("rotation"),
+                onLive = { v -> live { it.copy(rotation = v) } }, enabled = !moving) { backend.setProps(p.id, rotation = it); done() }
             // (a title's opacity as a clip – keyframes, fades – beside the text's own opacity in Style)
-            if (p.isTitle) PropSlider(stringResource(R.string.properties_clip_opacity), p.opacity, 0f, 100f, 100f, { fmtNum(it, " %") }, "opacity", anim = anim("opacity"),
-                onLive = { v -> live { it.copy(opacity = v) } }) { backend.setProps(p.id, opacity = it); done() }
-            Text(stringResource(R.string.properties_motion_hint), color = K.OnSurfaceVar, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
+            if (p.isTitle && (!simple || p.opacity != 100f)) PropSlider(stringResource(R.string.properties_clip_opacity), p.opacity, 0f, 100f, 100f, { fmtNum(it, " %") }, "opacity", anim = anim("opacity"),
+                onLive = { v -> live { it.copy(opacity = v) } }, enabled = !(simple && keyed("opacity"))) { backend.setProps(p.id, opacity = it); done() }
+            if (moving) DisabledReason(stringResource(R.string.simple_reason_motion_keys), "reason:motion")
+            else Text(stringResource(R.string.properties_motion_hint), color = K.OnSurfaceVar, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
+            // auto reframe: fill the frame and keep the face in the middle (a clip of another shape than the sequence)
+            val controller = state.props as? se.gendut.klipp.engine.ProjectController
+            val ctx = androidx.compose.ui.platform.LocalContext.current
+            if (controller != null && !p.isTitle && !p.isAudio) {
+                val busy = AutoReframe.target == p.id
+                androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (busy) PillButton(stringResource(R.string.colortools_cancel), { AutoReframe.cancel() }, Modifier.testTag("reframe:cancel"), icon = Ic.Close, filled = false)
+                    else PillButton(stringResource(R.string.reframe_btn), { haptics.confirm(); state.playing = false; AutoReframe.start(ctx, controller, p.id) },
+                        Modifier.testTag("reframe:start"), icon = Ic.Face, filled = false)
+                    // a person without a face in view (walking away): chosen in the picture, in a sheet of its own
+                    if (!busy) state.onFollowPerson?.let { fp ->
+                        PillButton(stringResource(R.string.followperson_short), { haptics.press(); fp(p.id) }, Modifier.testTag("followPerson:open"), icon = Ic.Person, filled = false)
+                    }
+                }
+                AutoReframe.progress?.takeIf { busy }?.let { pr ->
+                    androidx.compose.material3.LinearProgressIndicator(progress = { pr }, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), color = K.Primary)
+                }
+                (AutoReframe.message?.takeIf { !busy } ?: if (!busy) stringResource(R.string.reframe_hint) else null)?.let {
+                    Text(it, color = K.OnSurfaceVar, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp).testTag("reframe:msg"))
+                }
+            }
+        }
+        // Klipp Lab: ready-made movement (keyframes on Scale and Position, see ProjectController.applyMotionPreset)
+        @Composable fun presets() = PanelCard(Modifier.padding(top = 10.dp), title = "Presets") {
+            androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp).help17u("Presets", Help17uText.PRESETS),
+                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                for ((k, label) in listOf("zoomIn" to "Zoom in", "zoomOut" to "Zoom out", "punchIn" to "Punch-in", "shake" to "Shake", "clear" to "Clear"))
+                    SpringChip(label, false, { haptics.confirm(); backend.applyMotionPreset(p.id, k, state.playhead) }, Modifier.testTag("preset:$k"))
+            }
+            Text("Zoom: over the whole clip · Punch-in and Shake: at the playhead", color = K.OnSurfaceVar, fontSize = 12.sp,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
         }
         @Composable fun fade() = PanelCard(Modifier.padding(top = 10.dp), title = stringResource(R.string.properties_fade)) {
             FadeRow(stringResource(R.string.properties_fade_in), "In", p.fadeIn) { haptics.confirm(); backend.setTransition(p.id, true, it) }
             FadeRow(stringResource(R.string.properties_fade_out), "Ut", p.fadeOut) { haptics.confirm(); backend.setTransition(p.id, false, it) }
         }
+        // a clip's picture is judged over the clip, as on the color page: the playhead within it, and playback goes
+        // round in it (see the app's loop range)
+        val scrubClip = if (p.isTitle || p.isAudio) null
+            else remember(p.id, gsNow?.clipInfo, state.clips.firstOrNull { it.id == p.id }) { gsNow?.clipInfo?.invoke(p.id) }
+        if (scrubClip != null) ClipScrubber(state, scrubClip, null, Modifier.padding(bottom = 6.dp).testTag("props:scrub"))
         Row(Modifier.weight(1f).fillMaxWidth()) {
         ToolRail(tabs, current, { tab = it })
         Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState())) {
         when {
             p.isAudio -> when (current) {
                 0 -> PanelCard(Modifier.padding(top = 10.dp), title = stringResource(R.string.properties_volume)) {
+                    val curve = simple && keyed("level")
                     PropSlider(stringResource(R.string.properties_volume), p.levelDb, -40f, 15f, 0f, { "%+.1f dB".format(it).replace('-', '−') }, "volume", anim = anim("level"),
-                        onLive = { v -> live { it.copy(levelDb = v) } }) { backend.setProps(p.id, levelDb = it); done() }
+                        onLive = { v -> live { it.copy(levelDb = v) } }, enabled = !curve) { backend.setProps(p.id, levelDb = it); done() }
+                    if (curve) DisabledReason(stringResource(R.string.simple_reason_volume_curve), "reason:volume")
                 }
-                1 -> PanelCard(Modifier.padding(top = 10.dp)) { AudioFxSection(state, p, backend) }
+                // (simple mode: clean speech and remove noise as two switches – the same effects in the same rack)
+                1 -> PanelCard(Modifier.padding(top = 10.dp)) { if (simple) SimpleSoundFx(p, backend) else AudioFxSection(state, p, backend) }
                 else -> fade()
             }
             p.isTitle -> {
                 // placement: the motion, then following an object or a surface; animation: the entrance, then the fades
                 if (current == 2) motion()
                 TitleSection(state, p, backend, current)
-                if (current == 3) fade()
+                // (simple mode: the entrance presets only – a title's fades are its transitions in the timeline)
+                if (current == 3 && !simple) fade()
             }
             else -> when (val t = tabs[current].tag) {
-                "propTab:motion" -> motion()
+                "propTab:motion" -> { motion(); presets() }
                 "propTab:crop" -> gsNow?.let { CropSection(it, p, state, backend) }
                 "propTab:fade" -> fade()
                 // stabilization and motion blur used to be on the color page; one card here holds both
@@ -393,7 +448,7 @@ fun PropertiesPanel(state: EditorState, onClose: () -> Unit) {
 internal fun SheetHeader(title: String, subtitle: String? = null, onDone: () -> Unit) {
     Row(Modifier.fillMaxWidth().height(60.dp).padding(start = 20.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f).padding(end = 12.dp)) {
-            Text(title, color = K.OnSurface, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(title, color = K.OnSurface, fontSize = 28.sp, lineHeight = 36.sp, fontFamily = Type.Heavy, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (subtitle != null) Text(subtitle, color = K.OnSurfaceVar, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         val src = remember { MutableInteractionSource() }
@@ -429,9 +484,9 @@ internal fun ToolRail(tabs: List<ToolTab>, selected: Int, onSelect: (Int) -> Uni
         Column(Modifier.fillMaxSize().fadingEdges(scroll).verticalScroll(scroll), horizontalAlignment = Alignment.CenterHorizontally) {
             for ((i, t) in tabs.withIndex()) {
                 val on = i == selected
-                val bg by animateColorAsState(if (on) K.PrimaryContainer else K.PrimaryContainer.copy(alpha = 0f), label = "rb")
-                val fg by animateColorAsState(if (on) K.PrimarySoft else K.OnSurfaceVar, label = "rf")
-                val name by animateColorAsState(if (on && dense) K.OnSurface else if (on) K.PrimarySoft else K.OnSurfaceVar, label = "rn")
+                val bg by animateColorAsState(if (on) K.Primary else K.Primary.copy(alpha = 0f), label = "rb")
+                val fg by animateColorAsState(if (on) K.OnPrimary else K.OnSurfaceVar, label = "rf")
+                val name by animateColorAsState(if (on && dense) K.OnSurface else if (on) K.Primary else K.OnSurfaceVar, label = "rn")
                 Column(
                     Modifier.width(76.dp).height(each).inViewWhen(on, each / 2, horizontal = false)
                         .combinedClickable(interactionSource = remember { MutableInteractionSource() }, indication = null, role = Role.Tab,
@@ -442,13 +497,13 @@ internal fun ToolRail(tabs: List<ToolTab>, selected: Int, onSelect: (Int) -> Uni
                 ) {
                     Box(Modifier.size(52.dp, 28.dp).clip(RoundedCornerShape(14.dp)).background(bg), contentAlignment = Alignment.Center) {
                         Icon(t.icon, t.label, tint = fg, modifier = Modifier.size(20.dp))
-                        if (t.marked) Box(Modifier.align(Alignment.TopEnd).padding(top = 3.dp, end = 9.dp).size(7.dp).clip(CircleShape).background(K.Primary))
+                        if (t.marked) Box(Modifier.align(Alignment.TopEnd).padding(top = 3.dp, end = 9.dp).size(7.dp).clip(CircleShape).background(if (on) K.OnPrimary else K.Primary))
                     }
                     Spacer(Modifier.height(if (each < 52.dp) 2.dp else 3.dp))
                     // a long name shrinks to the rail's width instead of being cut
                     BasicText(
                         t.label, color = { name }, maxLines = 1,
-                        style = TextStyle(fontSize = 11.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium),
+                        style = TextStyle(fontSize = 11.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium, fontFamily = Type.Plain),
                         autoSize = TextAutoSize.StepBased(minFontSize = 8.sp, maxFontSize = 11.sp, stepSize = 0.5.sp),
                         modifier = Modifier.padding(horizontal = 3.dp),
                     )
@@ -907,9 +962,9 @@ private fun MaskControls(
             if (busy) {
                 PillButton(stringResource(R.string.properties_cancel), { MaskTrackService.cancel() }, Modifier.testTag("mask:trackCancel"), icon = Ic.Close, filled = false)
             } else {
-                PillButton(stringResource(if (mask.animated) R.string.properties_track_again else R.string.properties_track_object), {
+                PillButton(stringResource(if (mask.animated) R.string.properties_track_again else if (se.gendut.klipp.engine.WindowTracker.faces) R.string.colortools_track_face else R.string.properties_track_object), {
                     MaskTrackService.start(ctx, gs, info, state.playhead) { t -> state.playing = false; state.playhead = t }
-                }, Modifier.testTag("mask:track"), icon = Ic.Target)
+                }, Modifier.testTag("mask:track"), icon = if (se.gendut.klipp.engine.WindowTracker.faces) Ic.Face else Ic.Target)
                 if (mask.animated) PillButton(stringResource(R.string.properties_clear_keyframes), {
                     haptics.confirm(); srcOf(state.playhead)?.let { set(fx.copy(mask = mask.at(it))) }
                 }, Modifier.testTag("mask:keysClear"), icon = Ic.Delete, filled = false)
@@ -936,7 +991,8 @@ private fun FadeRow(label: String, tag: String, current: Float?, set: (Float?) -
     ) {
         Text(label, color = K.OnSurfaceVar, fontSize = 13.sp, modifier = Modifier.width(32.dp))
         SpringChip(stringResource(R.string.properties_off), current == null, { set(null) }, Modifier.weight(1f), selectedColor = K.SurfaceHighest, selectedText = K.OnSurface, tight = true)
-        for (s in listOf(0.5f, 1f, 2f)) {
+        // Klipp Lab: 3 and 5 s too (a slow fade at the end of a film)
+        for (s in listOf(0.5f, 1f, 2f, 3f, 5f)) {
             val on = current != null && abs(current - s) < 0.03f
             SpringChip(if (s < 1f) stringResource(R.string.properties_fade_half) else "${s.roundToInt()} s", on, { set(s) }, Modifier.weight(1f).testTag("fade$tag$s"), tight = true)
         }
@@ -945,7 +1001,8 @@ private fun FadeRow(label: String, tag: String, current: Float?, set: (Float?) -
 
 /**
  * Direct manipulation in the program monitor: one finger moves, two fingers pinch (scale) and rotate.
- * Snapping to center, 100 % and right angles with haptics; the engine gets the values when the fingers lift.
+ * A tick when passing the center, 100 % and right angles; a title snaps its text to the middle of the picture
+ * (across, up and down – a lime line shows it). The engine gets the values when the fingers lift.
  */
 @Composable
 fun MotionOverlay(state: EditorState, modifier: Modifier = Modifier) {
@@ -975,6 +1032,17 @@ fun MotionOverlay(state: EditorState, modifier: Modifier = Modifier) {
         se.gendut.klipp.engine.TitleFollow.revision
         c.snapshot.sequence?.video?.firstNotNullOfOrNull { tr -> tr.clips.firstOrNull { it.id == id && it.text != null } }
     }
+    val titleNow by rememberUpdatedState(titleSnap)
+    // Klipp Lab: a video clip that fills the frame on an axis (a 16:9 clip in a 2.39 project: across) can't be dragged
+    // so far that black shows on that side - one exactly as wide as the frame doesn't move across at all - its edge stops at the frame's edge (a tick as it does). An axis where the
+    // picture is smaller than the frame moves freely, and the Position sliders still go anywhere.
+    val picture by androidx.compose.runtime.produceState<Pair<Int, Int>?>(null, id, controller) {
+        value = if (p.isTitle) null else controller?.clipPictureSize17u(id)
+    }
+    val pictureNow by rememberUpdatedState(picture)
+    // a title held at the middle of the picture (across / up and down): drawn as a lime line
+    var midX by remember { mutableStateOf(false) }
+    var midY by remember { mutableStateOf(false) }
     BoxWithConstraints(modifier.fillMaxSize().testTag("motion")) {
         val s = constraints.maxWidth / w // screen pixels per sequence pixel
         Box(
@@ -984,7 +1052,14 @@ fun MotionOverlay(state: EditorState, modifier: Modifier = Modifier) {
                     active = true
                     scope.launch { glow.animateTo(1f, Springs.pop()) }
                     var rawX = x; var rawY = y; var rawK = k; var rawR = r
+                    var edgeHeld = false
                     var snapX = rawX > w / 2; var snapY = rawY > h / 2; var snapK = rawK > 100f; var snapR = kotlin.math.floor(rawR / 90f).roundToInt()
+                    // a title: where its text's middle lies from its position (the text box's center, as drawn now)
+                    val textMid = if (!pNow.isTitle) null else (titleNow?.let { c ->
+                        se.gendut.klipp.engine.titleBoxQuad(c.copy(x = x.toDouble(), y = y.toDouble(), scale = k.toDouble(), rotation = r.toDouble(), kf = emptyMap()),
+                            state.playhead.toDouble().coerceIn(c.start, c.end - 1e-3), w.toInt(), h.toInt())
+                    }?.let { q -> Offset((q[0] + q[2] + q[4] + q[6]) / 4f * w - x, (q[1] + q[3] + q[5] + q[7]) / 4f * h - y) } ?: Offset.Zero)
+                    val near = 12.dp.toPx() / s
                     // if the gesture is canceled (clip changes, view goes away) the overlay must not get stuck as active
                     try { while (true) {
                         val ev = awaitPointerEvent()
@@ -1014,16 +1089,40 @@ fun MotionOverlay(state: EditorState, modifier: Modifier = Modifier) {
                             if (sx != snapX || sy != snapY || sk != snapK || sr != snapR) haptics.tick()
                             snapX = sx; snapY = sy; snapK = sk; snapR = sr
                             x = rawX; y = rawY; k = rawK; r = rawR
+                            pictureNow?.let { (pw, ph) ->
+                                if (((r % 180f) + 180f) % 180f > 0.5f && ((r % 180f) + 180f) % 180f < 179.5f) return@let
+                                val fit = minOf(w / pw, h / ph) * k / 100f
+                                val dw = pw * fit; val dh = ph * fit
+                                // (a picture just as wide as the frame - Fill on a cinema format - stays centred across; it
+                                // only moves up and down)
+                                fun keep(v: Float, d: Float, f: Float) = when { d < f - 0.5f -> v; d <= f + 0.5f -> f / 2; else -> v.coerceIn(f - d / 2, d / 2) }
+                                val cx = keep(x, dw, w)
+                                val cy = keep(y, dh, h)
+                                val held = cx != x || cy != y
+                                if (held && !edgeHeld) haptics.tick()
+                                edgeHeld = held
+                                // (held at the edge: dragging back moves it at once)
+                                x = cx; y = cy; rawX = cx; rawY = cy
+                            }
+                            // a title near the middle: held there (with a tick as it catches)
+                            if (textMid != null) {
+                                val mx = abs(rawX + textMid.x - w / 2) < near
+                                val my = abs(rawY + textMid.y - h / 2) < near
+                                if (mx) x = w / 2 - textMid.x
+                                if (my) y = h / 2 - textMid.y
+                                if ((mx && !midX) || (my && !midY)) haptics.tick()
+                                midX = mx; midY = my
+                            }
                             state.setLive(pNow.copy(x = x, y = y, scale = k, rotation = r))
                         }
                         ev.changes.forEach { it.consume() }
                     } } catch (e: kotlinx.coroutines.CancellationException) {
-                        active = false
+                        active = false; midX = false; midY = false
                         scope.launch { glow.animateTo(0f, Springs.settle()) }
                         scope.launch { state.endLive() }
                         throw e
                     }
-                    active = false
+                    active = false; midX = false; midY = false
                     scope.launch { glow.animateTo(0f, Springs.settle()) }
                     val q = pNow
                     val changed = abs(x - (q.x ?: w / 2)) > 0.5f || abs(y - (q.y ?: h / 2)) > 0.5f || abs(k - q.scale) > 0.05f || abs(r - q.rotation) > 0.05f
@@ -1047,6 +1146,9 @@ fun MotionOverlay(state: EditorState, modifier: Modifier = Modifier) {
                     drawLine(K.OnSurface.copy(alpha = 0.35f * g), Offset(size.width / 2, 0f), Offset(size.width / 2, size.height), 1.dp.toPx(), pathEffect = dash)
                     drawLine(K.OnSurface.copy(alpha = 0.35f * g), Offset(0f, size.height / 2), Offset(size.width, size.height / 2), 1.dp.toPx(), pathEffect = dash)
                 }
+                // a title held at the middle: the line it is held on, lime
+                if (midX) drawLine(K.Primary, Offset(size.width / 2, 0f), Offset(size.width / 2, size.height), 2.dp.toPx())
+                if (midY) drawLine(K.Primary, Offset(0f, size.height / 2), Offset(size.width, size.height / 2), 2.dp.toPx())
                 // a title: the box right around its text (as it is drawn now, with the live values while dragging)
                 val quad = titleSnap?.let { c -> se.gendut.klipp.engine.titleBoxQuad(c.copy(x = x.toDouble(), y = y.toDouble(), scale = k.toDouble(), rotation = r.toDouble(), kf = if (active) emptyMap() else c.kf),
                     state.playhead.toDouble().coerceIn(c.start, c.end - 1e-3), w.toInt(), h.toInt()) }

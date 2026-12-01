@@ -27,14 +27,17 @@ struct Map {
     std::vector<uint8_t> buf;
     const uint8_t* p = nullptr;
     size_t n = 0;
-    explicit Map(int fd) {
+    // Klipp Lab: [at] / [len] - a DNG stored (uncompressed) inside a bigger file: PhotonCamera's ZIP container
+    explicit Map(int fd, int64_t at = 0, int64_t len = -1) {
         struct stat st {};
         if (fstat(fd, &st) != 0 || st.st_size <= 8) throw std::runtime_error("DNG: cannot read the file");
-        n = size_t(st.st_size);
+        if (len < 0) len = int64_t(st.st_size) - at;
+        if (at < 0 || len <= 8 || at + len > int64_t(st.st_size)) throw std::runtime_error("DNG: cannot read the file");
+        n = size_t(len);
         buf.resize(n);
         size_t got = 0;
         while (got < n) {
-            const ssize_t r = pread(fd, buf.data() + got, std::min<size_t>(n - got, size_t(8) << 20), off_t(got));
+            const ssize_t r = pread64(fd, buf.data() + got, std::min<size_t>(n - got, size_t(8) << 20), off64_t(at + int64_t(got)));
             if (r <= 0) throw std::runtime_error("DNG: cannot read the file");
             got += size_t(r);
         }
@@ -137,7 +140,7 @@ struct Dng {
     std::string cfa = "rggb";
     int colorAt[4] = {0, 1, 1, 2};  // per 2×2 position: 0 R, 1 G, 2 B
 
-    explicit Dng(int fd) : map(fd), t(map) {
+    explicit Dng(int fd, int64_t at = 0, int64_t len = -1) : map(fd, at, len), t(map) {
         if (t.u16(2) != 42) throw std::runtime_error("not a DNG (TIFF) file");
         uint32_t next = 0;
         ifd0 = t.ifd(t.u32(4), &next);
@@ -390,6 +393,23 @@ extern "C" JNIEXPORT jstring JNICALL
 Java_se_gendut_klipp_engine_DngSeq17u_nativeDecodeTo(JNIEnv* env, jclass, jint fd, jobject out) {
     try {
         Dng d(fd);
+        auto* dst = static_cast<uint16_t*>(env->GetDirectBufferAddress(out));
+        if (!dst || env->GetDirectBufferCapacity(out) < jlong(size_t(d.width) * d.height * 2)) throw std::runtime_error("DNG frame buffer too small");
+        d.decode(dst);
+        return env->NewStringUTF(d.frameMeta().c_str());
+    } catch (const std::exception& e) { fail(env, e); return nullptr; }
+}
+
+// Klipp Lab: the same, for a DNG stored at [at] (length [len]) inside a ZIP
+extern "C" JNIEXPORT jstring JNICALL
+Java_se_gendut_klipp_engine_DngSeq17u_nativeInfoAt(JNIEnv* env, jclass, jint fd, jlong at, jlong len) {
+    try { Dng d(fd, at, len); return env->NewStringUTF(d.info().c_str()); } catch (const std::exception& e) { fail(env, e); return nullptr; }
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_se_gendut_klipp_engine_DngSeq17u_nativeDecodeToAt(JNIEnv* env, jclass, jint fd, jlong at, jlong len, jobject out) {
+    try {
+        Dng d(fd, at, len);
         auto* dst = static_cast<uint16_t*>(env->GetDirectBufferAddress(out));
         if (!dst || env->GetDirectBufferCapacity(out) < jlong(size_t(d.width) * d.height * 2)) throw std::runtime_error("DNG frame buffer too small");
         d.decode(dst);

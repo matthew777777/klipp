@@ -36,6 +36,19 @@ jobs:
         run: |
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865"
           RUSTFLAGS="--remap-path-prefix=$HOME=~" cargo ndk -t arm64-v8a --platform 29 -o ../app/src/main/jniLibs build --release
+      # the ProRes import's library (libklipp_prores.so: a minimal FFmpeg, LGPL-2.1-or-later, and Klipp's wrapper) – not in
+      # the repository either. The FFmpeg tarball (SHA-256 pinned) and its static build are cached per build script; the
+      # wrapper is linked every time
+      - uses: actions/cache@v4
+        with:
+          path: |
+            tools/ffmpeg/build/ffmpeg-*.tar.xz
+            tools/ffmpeg/build/android-arm64
+          key: ffmpeg-${{ hashFiles('tools/ffmpeg/build.sh') }}
+      - name: Build the ProRes import library
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865"
+          tools/ffmpeg/build.sh
       # v5: Node 24 and MIT throughout (v6 moved its caching into a separately licensed, proprietary component)
       - uses: gradle/actions/setup-gradle@v5
       # every Rust crate in the bridge, every Maven library in the APK and every asset needs a reviewed license entry,
@@ -79,6 +92,10 @@ jobs:
               -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest "klipp_$n.mp4"
           done
           ffmpeg -loglevel error -f lavfi -i "sine=frequency=300:duration=8,volume='if(lt(mod(t,4),2),1,0)':eval=frame" -c:a aac tal.m4a
+          # a camera file with three sound streams (deleting the second and third stream sounds)
+          ffmpeg -loglevel error -f lavfi -i testsrc=size=1280x720:rate=25:duration=10 -f lavfi -i sine=frequency=440:duration=10 \
+            -f lavfi -i sine=frequency=660:duration=10 -f lavfi -i sine=frequency=880:duration=10 \
+            -map 0 -map 1 -map 2 -map 3 -c:v libx264 -pix_fmt yuv420p -c:a aac three.mov
           # real speech and real noise for the rendered noise reduction (DeepFilterNet's own sample clips, pinned commit)
           DF=https://raw.githubusercontent.com/Rikorose/DeepFilterNet/7b14b895fe7fc42cab72b4a4c1e49c982bd6404b/assets
           curl -sSfL "$DF/clean_freesound_33711.wav" -o df_clean.wav

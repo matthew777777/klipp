@@ -1,0 +1,72 @@
+package se.gendut.klipp.engine
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.DocumentsContract
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import se.gendut.klipp.R
+import se.gendut.klipp.Str
+
+/**
+ * Where exports are saved: Movies/Klipp (null) or a folder the user chose with the system's folder picker (a document
+ * tree this app holds a lasting write grant for). One place for every project, kept in the preferences.
+ */
+object ExportPlace {
+    private const val KEY = "tree"
+    private fun prefs(c: Context) = c.getSharedPreferences("export_place", Context.MODE_PRIVATE)
+
+    /** The chosen folder, or null for Movies/Klipp (observable: the export dialog shows it). */
+    var tree by mutableStateOf<Uri?>(null)
+        private set
+    private var loaded = false
+
+    fun load(c: Context): Uri? {
+        if (!loaded) { loaded = true; tree = prefs(c).getString(KEY, null)?.let(Uri::parse) }
+        return tree
+    }
+
+    /**
+     * [uri] (a tree from the folder picker) becomes the place, or Movies/Klipp again when null. The old folder's grant
+     * is kept: a lasting grant belongs to the app, not to this choice, and the same folder may be the backup folder,
+     * the MotionCam folder, one media were linked again from, or where an export is being written right now – letting
+     * it go took all of those away. The grant is taken first: when that fails, the place stays as it was.
+     */
+    fun choose(c: Context, uri: Uri?) {
+        load(c)
+        if (uri != null) c.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        prefs(c).edit().apply { if (uri == null) remove(KEY) else putString(KEY, uri.toString()) }.apply()
+        tree = uri
+    }
+
+    /** The chosen folder if it can still be written to (the grant kept: not taken back, the card not gone). */
+    fun usable(c: Context): Uri? {
+        val t = load(c) ?: return null
+        return t.takeIf { c.contentResolver.persistedUriPermissions.any { p -> p.uri == t && p.isWritePermission } }
+    }
+
+    /** The folder as people know it: "Movies/Klipp", "DCIM/Exports", an SD card's "1A2B-3C4D/Film" … */
+    fun label(c: Context, uri: Uri? = load(c)): String {
+        if (uri == null) return Str.t(R.string.exportui_place_default)
+        val id = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull()
+        if (uri.authority == "com.android.externalstorage.documents" && id != null) {
+            val volume = id.substringBefore(':')
+            val path = id.substringAfter(':', "").trim('/')
+            return when {
+                volume == "primary" -> path.ifEmpty { Str.t(R.string.exportui_place_phone) }
+                else -> if (path.isEmpty()) volume else "$volume/$path"
+            }
+        }
+        // another provider: the folder's own name
+        return runCatching {
+            val doc = DocumentsContract.buildDocumentUriUsingTree(uri, id)
+            c.contentResolver.query(doc, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
+        }.getOrNull() ?: id ?: uri.toString()
+    }
+
+    /** Where a saved export's file is (its uri), for "Saved to …". */
+    fun labelOf(c: Context, file: Uri?): String =
+        if (file == null || file.authority == android.provider.MediaStore.AUTHORITY) Str.t(R.string.exportui_place_default) else label(c)
+}

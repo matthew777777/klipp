@@ -7,6 +7,7 @@
     <string name="colortools_lut_strength">LUT strength</string>
     <string name="colortools_drt_title">Display transform · OpenDRT</string>
     <string name="colortools_drt_intro">Turns log footage into a finished image. Put it in the last node of the chain and grade in the nodes before it – then you grade in log.</string>
+    <string name="colortools_drt_after_film">Has no effect here: a whole film before this point (or in this node) already makes the finished picture. Put OpenDRT in a node before the film, or set the film to Effects only.</string>
     <string name="colortools_off">Off</string>
     <string name="colortools_on">On</string>
     <string name="colortools_shot_in">Shot in</string>
@@ -177,7 +178,12 @@
     <string name="colortools_softness_at_cap">Softness at limit</string>
     <string name="colortools_max_zoom">Max zoom</string>
     <string name="colortools_motion_blur">Motion blur</string>
-    <string name="colortools_motion_blur_intro">Gives phone footage the look of a 180° shutter: the picture is smeared along the camera\'s movement. Things moving within the picture stay sharp.</string>
+    <string name="colortools_motion_blur_intro">Gives phone footage the look of a 180° shutter: every part of the picture is smeared along its own movement – the camera\'s and what moves in the picture. The clip\'s motion is analyzed first.</string>
+    <string name="colortools_motion_blur_camera_only">This blur follows only the camera\'s movement. Analyze the clip again to blur everything that moves.</string>
+    <string name="colortools_motion_blur_analyze">Analyze motion</string>
+    <string name="colortools_motion_blur_analyzing">Analyzing motion … %1$d%%</string>
+    <string name="colortools_motion_blur_cancelled">Motion analysis canceled</string>
+    <string name="colortools_motion_blur_failed">Motion analysis failed: %1$s</string>
     <string name="colortools_motion_blur_add">Add motion blur</string>
     <string name="colortools_shutter_angle">Shutter angle</string>
     <string name="colorui_drag_to_scrub">Drag to scrub</string>
@@ -204,6 +210,8 @@
     <string name="colorpage_node_enable">Enable</string>
     <string name="colorpage_node_uncache">Stop caching node</string>
     <string name="colorpage_node_cache">Cache node (up to and including this one)</string>
+    <string name="colorpage_node_add_before">Add node before</string>
+    <string name="colorpage_node_add_after">Add node after</string>
     <string name="colorpage_node_reset">Reset node</string>
     <string name="colorpage_node_delete">Delete node</string>
     <string name="colorpage_tool_wheels">Wheels</string>
@@ -254,6 +262,11 @@
     <string name="colorpage_hsl_lum">Luminance %1$s</string>
     <string name="colorpage_hsl_pick">Pick</string>
     <string name="colorpage_pick_hint_curve">Tap the color to change on the curve</string>
+    <string name="colortools_track_follow">Follow</string>
+    <string name="colortools_follow_object">Object</string>
+    <string name="colortools_follow_face">Face</string>
+    <string name="colortools_follow_face_hint">Follows the face the window is on – keeps up when the head turns and stays with that person.</string>
+    <string name="colortools_track_face">Follow the face</string>
     <string name="lutbrowser_builtin">Built-in</string>
     <string name="lutbrowser_imported">Imported</string>
     <string name="lutbrowser_selected">%1$d selected</string>
@@ -263,6 +276,8 @@
     <string name="lutbrowser_delete_title">Delete %1$d LUTs?</string>
     <string name="lutbrowser_delete_text">Clips that use them keep the name and show the LUT as missing until it is imported again.</string>
     <string name="lutbrowser_hint">Hold a LUT to select several (then tap a group name for the whole group)</string>
+    <string name="colortools_log_detected">The camera says it recorded this clip in %1$s.</string>
+    <string name="colortools_log_use">Use %1$s</string>
     <string name="craw_develop_settings">CRAW development</string>
     <string name="craw_develop_log">Log profile</string>
     <string name="craw_develop_ei">Exposure index (EI)</string>
@@ -271,6 +286,9 @@
     <string name="craw_developing">Developing CRAW…</string>
     <string name="craw_developed">CRAW development updated</string>
     <string name="craw_develop_import">Develop and import</string>
-    <string name="colortools_drt_after_film">A whole film in this node or an earlier one already renders the picture for the display, so this OpenDRT is left out (it would render it twice). The export is then SDR. To keep OpenDRT and export HLG / Dolby Vision, set that film to Effects only.</string>
+    <string name="craw_unreadable">The file is damaged or incomplete</string>
+    <string name="craw_develop_quality">Quality</string>
+    <string name="craw_quality_standard">Standard</string>
+    <string name="craw_quality_high">High – bigger files</string>
     <string name="colortools_film_input_differs">The clip is recorded in %1$s: the film should read it the same way (Input color space), or it comes out flat and pale.</string>
 </resources>

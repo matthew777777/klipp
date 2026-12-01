@@ -26,25 +26,16 @@ fun snapFrame(t: Float): Float = (Math.round(t * projectFps) / projectFps).toFlo
  */
 fun playheadSec(t: Float, fps: Double = projectFps): Double = Math.round(t * fps) / fps
 
-enum class TrackKind { VIDEO, AUDIO }
-
-data class TrackDef(val name: String, val kind: TrackKind, val heightDp: Int)
-
-val TRACKS = listOf(
-    TrackDef("V3", TrackKind.VIDEO, 40),
-    TrackDef("V2", TrackKind.VIDEO, 40),
-    TrackDef("V1", TrackKind.VIDEO, 52),
-    TrackDef("A1", TrackKind.AUDIO, 44),
-    TrackDef("A2", TrackKind.AUDIO, 44),
-    TrackDef("A3", TrackKind.AUDIO, 44),
-)
-
+/**
+ * A clip's colors in the timeline: quiet tonal blocks, told apart by hue – the accent is kept for what is selected.
+ * [bg] is the block (behind a video clip's filmstrip), [fg] its name and waveform.
+ */
 enum class ClipKind(val bg: Color, val fg: Color, val track: TrackKind) {
-    VIDEO(Color(0xFF4F6B82), Color(0xFFFFFFFF), TrackKind.VIDEO),
-    TITLE(Color(0xFF2F2850), Color(0xFFD2C6FF), TrackKind.VIDEO),
+    VIDEO(Color(0xFF333842), Color(0xFFEDEDF0), TrackKind.VIDEO),
+    TITLE(Color(0xFF3A2F63), Color(0xFFE6DCFF), TrackKind.VIDEO),
     ADJUST(Color(0xFF3A3018), Color(0xFFE6C877), TrackKind.VIDEO),
-    AUDIO(Color(0xFF1B2E4A), Color(0xFF93BFFF), TrackKind.AUDIO),
-    MUSIC(Color(0xFF16332F), Color(0xFF7AD3C2), TrackKind.AUDIO),
+    AUDIO(Color(0xFF2A2C31), Color(0xFFC9CBD3), TrackKind.AUDIO),
+    MUSIC(Color(0xFF2E2552), Color(0xFFC9B6FF), TrackKind.AUDIO),
 }
 
 /**
@@ -93,6 +84,9 @@ data class Clip(
     val group: Long? = null,
     /** Color label (a frame in the timeline); null = none. */
     val label: ClipLabel? = null,
+    /** Audio clips: the file's audio stream and the stream's channels the clip plays (its waveform shows those). */
+    val audioStream: Int = 0,
+    val sourceChannels: List<Int> = emptyList(),
 ) {
     val end: Float get() = start + length
 }
@@ -170,6 +164,10 @@ interface EditBackend {
     fun roll(left: Clip, right: Clip, dt: Float) {}
     /** Track setting: "locked", "enabled", "muted", "solo" or "syncLock". */
     fun setTrackFlag(track: Int, flag: String, on: Boolean) {}
+    /** A new track of [kind]: video above the others, audio below them. One undo step. */
+    fun addTrack(kind: TrackKind) {}
+    /** Delete the (empty) track at row [row]. One undo step. */
+    fun deleteTrack(row: Int) {}
     /** Disable/enable the clips (each one toggled separately, linked audio follows), one undo. */
     fun toggleEnabled(ids: List<Long>) {}
     /** Color label on the clips (null = none), one undo. */
@@ -178,6 +176,11 @@ interface EditBackend {
     fun moveGroup(moves: List<Triple<Clip, Float, Int>>, insert: Boolean, captions: List<Long>, dt: Float) { moveMany(moves, insert) }
     /** Delete captions (one undo step). */
     fun deleteCaptions(ids: List<Long>) {}
+    /**
+     * A magnetic edit (see Magnetic.kt) as one undo step: [plan] is made from the timeline as the engine has it and
+     * carried out with the engine's edits.
+     */
+    fun magnetic(label: String, plan: (MagTimeline) -> MPlan?) {}
 }
 
 /** Track states (as in other editing programs' track headers): lock, sync lock, visible (video) / mute and solo (audio). */
@@ -187,6 +190,15 @@ data class TrackState(
     val muted: Boolean = false,
     val solo: Boolean = false,
     val syncLock: Boolean = true,
+    /** The track's own audio effects (the mixer's inserts) – simple mode shows them as a badge. */
+    val afx: List<se.gendut.klipp.engine.AfxSnap> = emptyList(),
+)
+
+/** A clip's own settings that simple mode has no control for (see [clipBadges]): keyed properties, sound effects, opacity. */
+data class ClipExtras(
+    val keyed: Set<String> = emptySet(),
+    val afx: List<se.gendut.klipp.engine.AfxSnap> = emptyList(),
+    val opacity: Float = 100f,
 )
 
 /** A clip's properties (Effect Controls) shown by the UI. Position in sequence pixels, null = center. */
@@ -299,6 +311,11 @@ interface PropsBackend {
     fun resetMotion(id: Long)
     /** Cross dissolve at the clip's in or out edge; seconds = null removes it. */
     fun setTransition(id: Long, edgeIn: Boolean, seconds: Float?)
+    /**
+     * A fade at the clip's in or out edge, to or from nothing, [seconds] long – also where another clip touches that
+     * edge (a crossfade into it is replaced). The fade handle dragged into its own clip.
+     */
+    fun setFade(id: Long, edgeIn: Boolean, seconds: Float) = setTransition(id, edgeIn, seconds)
     /** Change the length of an existing transition (keeps its alignment). */
     fun resizeTransition(transition: Long, seconds: Float)
     fun removeTransition(transition: Long)
@@ -312,7 +329,8 @@ interface PropsBackend {
     /** Save the project soon (something saved with it changed outside the engine, e.g. what gets pre-rendered). */
     fun requestSave() {}
     /** A title at [at]; [onAdded] with its clip once it is on the timeline (not called when it can't be placed – the reason is shown). */
-    fun addTitle(text: String, at: Float, look: String = "", onAdded: (Long) -> Unit = {})
+    /** A title at [at] for [seconds] (null: the default length from settings). */
+    fun addTitle(text: String, at: Float, look: String = "", seconds: Double? = null, onAdded: (Long) -> Unit = {})
     fun setTitle(id: Long, text: String? = null, size: Float? = null, color: Int? = null, look: String? = null)
     fun importCaptions()
     /**
@@ -324,6 +342,11 @@ interface PropsBackend {
     fun toggleAnimation(id: Long, key: String, at: Float) {}
     /** Add a keyframe at [at] with the current value, or remove the keyframe already there. */
     fun toggleKeyframe(id: Long, key: String, at: Float) {}
+    /**
+     * Klipp Lab: a ready-made movement as keyframes ([preset]: "zoomIn", "zoomOut", "punchIn", "shake", "clear"; [at] =
+     * the playhead, for punch-in and shake). One undo step.
+     */
+    fun applyMotionPreset(id: Long, preset: String, at: Float) {}
     fun moveKeyframe(id: Long, key: String, mt: Long, to: Float) {}
     fun setInterpolation(id: Long, key: String, mt: Long, interp: String) {}
     /**
@@ -404,9 +427,25 @@ class EditorState(initial: List<Clip> = initialClips()) {
     /** Speed ramp on a clip (set when the engine is attached). */
     var onSpeedRamp: ((Long, se.gendut.klipp.engine.SpeedRamp) -> Unit)? by mutableStateOf(null)
     var onBeatMarkers: ((Long) -> Unit)? by mutableStateOf(null)
+    /** Follow face · fill frame (auto reframe) on a video clip. */
+    var onReframe: ((Long) -> Unit)? by mutableStateOf(null)
+    /** Follow a person through the clip (FollowPerson.kt): opens its sheet. */
+    var onFollowPerson: ((Long) -> Unit)? by mutableStateOf(null)
     /** Linked selection (as in other editing programs): video and audio follow each other. */
     var linkedSelection by mutableStateOf(true)
     var onLinkedSelection: ((Boolean) -> Unit)? by mutableStateOf(null)
+
+    /**
+     * The clips whose level the clip volume slider sets for the clip [id]: a sound clip itself; for a video clip its
+     * linked sound clips – the video holds no level of its own, its sound is in them. Empty: nothing to set.
+     */
+    fun levelTargets(id: Long): List<Long> {
+        val c = clips.firstOrNull { it.id == id } ?: return emptyList()
+        fun sound(k: ClipKind) = k == ClipKind.AUDIO || k == ClipKind.MUSIC
+        if (sound(c.kind)) return listOf(id)
+        if (c.kind != ClipKind.VIDEO || c.link == null) return emptyList()
+        return clips.filter { it.id != id && it.link == c.link && it.id !in removing && sound(it.kind) }.map { it.id }
+    }
 
     /** Clips that follow [c] when it is moved/trimmed (same link group, linked selection on). */
     fun partnersOf(c: Clip): List<Clip> =
@@ -427,7 +466,7 @@ class EditorState(initial: List<Clip> = initialClips()) {
     var openTab by mutableStateOf<String?>(null)
     /** The audio and text pages' current tab (the dock at the bottom shows and changes it). */
     var audioTab by mutableStateOf(0)
-    /** The track whose effects the sound page's Effects tab shows (0–2 = A1–A3). */
+    /** The track whose effects the sound page's Effects tab shows (0 = A1, 1 = A2 …). */
     var audioFxTrack by mutableStateOf(0)
     /**
      * Draw a box on the picture (what a title should follow): the box as center and half sides (fractions of the
@@ -445,21 +484,39 @@ class EditorState(initial: List<Clip> = initialClips()) {
     var liveToken = 0
     /** The playhead is moved by hand (scrubbing) – the program monitor shows stills meanwhile. */
     var scrubbing by mutableStateOf(false)
+    /**
+     * While scrubbing, the timeline time of the picture the monitor shows when it is behind the playhead (its still for
+     * the new place not decoded yet); null = the playhead's. The titles and captions over the picture follow it – drawn
+     * for the playhead, a title appeared over another clip's picture.
+     */
+    var pictureAt by mutableStateOf<Float?>(null)
+    /** The scrub preview draws a picture of its own over the player's (then the picture's time is its to tell). */
+    var previewCovers = false
     /** While a clip edge is trimmed: the frame at the edit point (source time), as in other editing programs. */
     var trimView by mutableStateOf<TrimView?>(null)
     /** Each audio clip's level and its keyframes (the volume line on the clips). */
     var clipLevels by mutableStateOf<Map<Long, ClipLevel>>(emptyMap())
     /** The volume lines on the audio clips can be edited (taller audio tracks, the line takes touches). */
     var volLines by mutableStateOf(false)
-    /** Audio tracks opened for their volume lines one by one (a double tap on the track): taller, the line takes touches. */
-    var volTracks by mutableStateOf<Set<Int>>(emptySet())
-    /** Track [track]'s volume lines can be edited (all of them, or that track opened). */
-    fun volOn(track: Int) = volLines || track in volTracks
-    /** Open or close audio track [track] for its volume lines. */
-    fun toggleVolTrack(track: Int) { volTracks = if (track in volTracks) volTracks - track else volTracks + track }
+    /**
+     * Tracks opened one by one with a double tap (their track ids, so they stay open when rows shift): taller – an audio
+     * track as much as for its volume lines (the line then takes touches), a video track to the same height.
+     */
+    var openTracks by mutableStateOf<Set<Long>>(emptySet())
+    /** Row [track] is opened by a double tap. */
+    fun isOpen(track: Int) = tracks.getOrNull(track)?.id?.let { it in openTracks } == true
+    /** Audio track [track]'s volume lines can be edited (all of them, or that track opened). */
+    fun volOn(track: Int) = tracks.getOrNull(track)?.kind == TrackKind.AUDIO && (volLines || isOpen(track))
+    /** Some audio track's volume lines can be edited. */
+    val anyVolOn: Boolean get() = volLines || tracks.audioRows.any { isOpen(it) }
+    /** Open or close track [track] (a double tap): audio for its volume lines, video taller. */
+    fun toggleOpen(track: Int) {
+        val id = tracks.getOrNull(track)?.id ?: return
+        openTracks = if (id in openTracks) openTracks - id else openTracks + id
+    }
     /** While a volume line is dragged: how much (dB) the level at the playhead changes – heard right away. */
     var liveLevelDelta by mutableStateOf<Float?>(null)
-    /** Track volume automation per audio track (A1–A3): (time, dB). Drawn as a line in the timeline. */
+    /** Track volume automation per audio track (A1, A2 …): (time, dB). Drawn as a line in the timeline. */
     var trackVolKf by mutableStateOf<List<List<Pair<Float, Float>>>>(emptyList())
     /** An audio effect slider is being dragged: (clip, effect index, parameter, value) to the playback chains. */
     var onFxLive: ((Long, Int, String, Double) -> Unit)? = null
@@ -488,6 +545,11 @@ class EditorState(initial: List<Clip> = initialClips()) {
     var safeZoneAlpha by mutableFloatStateOf(0.45f)
     /** A caption track exists (even hidden) – the timeline then shows its caption lane. */
     var hasCaptionLane by mutableStateOf(false)
+    /**
+     * The timeline shows the TXT lane (pinned under the ruler, above the video tracks): there are captions (on a shown or
+     * hidden caption track). Without any captions it disappears entirely; captions are added from Add › Captions.
+     */
+    val showCaptionLane: Boolean get() = hasCaptionLane && captions.isNotEmpty()
     /** Captions are visible (some caption track is on). */
     var captionsOn by mutableStateOf(true)
     /** Show/hide the captions (the eye on the TXT lane). */
@@ -505,13 +567,66 @@ class EditorState(initial: List<Clip> = initialClips()) {
     var dockRow by mutableStateOf(DockRow.NONE)
     /** The edit page shows the timeline or the sequence's transcript. */
     var editView by mutableStateOf(EditView.TIMELINE)
-    var playhead by mutableFloatStateOf(14f)
+    private var playheadAt by mutableFloatStateOf(14f)
+    var playhead: Float
+        get() = playheadAt
+        set(v) {
+            // paused and at rest: the picture stays the old place's until it has caught up – and its titles with it, from
+            // this very moment (set a frame later, a title of the new place showed over the old picture for that frame)
+            if (v != playheadAt && !playing && !scrubbing && pictureAt == null) pictureAt = playheadAt
+            playheadAt = v
+        }
     var playing by mutableStateOf(false)
     /** Klipp Lab: at the end, playback starts again from the start. */
     var loop by mutableStateOf(false)
     var selected by mutableStateOf<Long?>(null)
-    /** Track states, V3 V2 V1 A1 A2 A3 (indexed like TRACKS). */
-    var trackStates by mutableStateOf(List(TRACKS.size) { TrackState() })
+    /** The sequence's tracks as the timeline's rows (see Tracks.kt): V_n … V1, A1 … A_m. Set with [setTrackRows]. */
+    var tracks by mutableStateOf(DEFAULT_TRACKS)
+        private set
+    /** Track states per row of [tracks]. */
+    var trackStates by mutableStateOf(List(DEFAULT_TRACKS.size) { TrackState() })
+
+    /**
+     * New rows (the engine's tracks changed: one added or deleted): what is kept per row follows its track – the target
+     * tracks and the track states (the engine's snapshot sets these again right after). Call before clips with the new
+     * rows arrive.
+     */
+    fun setTrackRows(next: List<TrackDef>) {
+        if (next == tracks) return
+        val old = tracks
+        targetVideo = remapRow(targetVideo, old, next)?.takeIf { next[it].kind == TrackKind.VIDEO } ?: next.v1Row
+        targetAudio = remapRow(targetAudio, old, next)?.takeIf { next[it].kind == TrackKind.AUDIO } ?: next.a1Row
+        val states = trackStates
+        trackStates = List(next.size) { r -> old.indexOfFirst { it.id == next[r].id }.let { states.getOrNull(it) } ?: TrackState() }
+        openTracks = openTracks.filter { id -> next.any { it.id == id } }.toSet()
+        tracks = next
+    }
+
+    /** Add a track of [kind] (video on top, audio at the bottom) – up to MAX_VIDEO_TRACKS / MAX_AUDIO_TRACKS. One undo step. */
+    fun addTrack(kind: TrackKind) {
+        if (if (kind == TrackKind.VIDEO) !tracks.canAddVideo else !tracks.canAddAudio) return
+        backend?.let { it.addTrack(kind); return }
+        // without the engine (prototype): a new top video track pushes every row down one
+        val v = tracks.videoCount + if (kind == TrackKind.VIDEO) 1 else 0
+        val a = tracks.audioCount + if (kind == TrackKind.AUDIO) 1 else 0
+        val next = trackRows(v, a)
+        val shift = if (kind == TrackKind.VIDEO) 1 else 0
+        setTrackRows(next)
+        if (shift != 0) commit(clips.map { it.copy(track = it.track + shift) })
+    }
+
+    /** Delete the empty track at row [row] (see canDelete). One undo step. */
+    fun deleteTrack(row: Int) {
+        if (!tracks.canDelete(row, clips.filter { it.id !in removing }, transitions)) return
+        backend?.let { it.deleteTrack(row); return }
+        val t = tracks[row]
+        val next = trackRows(tracks.videoCount - if (t.kind == TrackKind.VIDEO) 1 else 0, tracks.audioCount - if (t.kind == TrackKind.AUDIO) 1 else 0)
+        // (stand-in ids follow the place: the rows below keep their states by place)
+        val states = trackStates.filterIndexed { i, _ -> i != row }
+        setTrackRows(next)
+        trackStates = states
+        commit(clips.map { if (it.track > row) it.copy(track = it.track - 1) else it })
+    }
     /** Short message to the user (set by the app to a toast). */
     var onNotice: ((String) -> Unit)? = null
     fun locked(track: Int) = trackStates.getOrNull(track)?.locked == true
@@ -583,8 +698,81 @@ class EditorState(initial: List<Clip> = initialClips()) {
     var multiCaptions by mutableStateOf<Set<Long>>(emptySet())
     /** Something is selected as a group (clips and/or captions). */
     val groupSelected: Boolean get() = multi.isNotEmpty() || multiCaptions.isNotEmpty()
+    /**
+     * Transitions selected with the clips (the magnetic timeline: by the marquee, or a tap while a group is selected).
+     * Dragged, a clip takes the selected transitions on its edges with it to its new place; the others stay and go.
+     */
+    var multiTransitions by mutableStateOf<Set<Long>>(emptySet())
+    /** The [multiTransitions] on an edge of a selected clip (or its partners): those a drag of the selection takes along. */
+    val carriedTransitionIds: Set<Long> get() {
+        if (multiTransitions.isEmpty()) return emptySet()
+        val sel = withPartners(multi + listOfNotNull(selected))
+        if (sel.isEmpty()) return emptySet()
+        return transitions.filter { it.id in multiTransitions && (it.from in sel || it.to in sel) }.map { it.id }.toSet()
+    }
+
+    /** Tap on a transition while a group is selected: add or remove it. */
+    fun toggleMultiTransition(id: Long) { multiTransitions = if (id in multiTransitions) multiTransitions - id else multiTransitions + id }
     var markers by mutableStateOf(listOf(9f, 31f))
-    var magnet by mutableStateOf(true)
+    /** Snapping as the advanced mode has it (its toggle in the timeline's row); simple mode always snaps. */
+    private var magnetSetting by mutableStateOf(true)
+    /** Snapping: the advanced mode's toggle, always on in simple mode (setting it changes the advanced one only). */
+    var magnet: Boolean
+        get() = simple || magnetSetting
+        set(v) { magnetSetting = v }
+    /** The magnetic timeline as the advanced mode has it (Settings → Experimental, the ⋯ menu). */
+    private var magneticSetting by mutableStateOf(false)
+    /**
+     * The magnetic timeline (Settings → Experimental, off by default; see Magnetic.kt): V1 and its sound are the primary
+     * storyline that closes up and makes room, the other tracks hold connected clips that follow it. Always on in simple
+     * mode – without touching the advanced mode's own choice, which setting this changes (see Simple.kt).
+     */
+    var magnetic: Boolean
+        get() = simple || magneticSetting
+        set(v) { magneticSetting = v }
+    /**
+     * Simple mode (see Simple.kt): what the pages offer, never what the project holds – switching changes nothing in it.
+     * Set through [switchMode]; the app keeps it in the settings ([onModeChange]).
+     */
+    var simple by mutableStateOf(false)
+    /**
+     * The experimental features are on (Settings → Experimental): only then do the ⋯ menu and Settings offer simple mode
+     * and the magnetic timeline (set by the app).
+     */
+    var experimental by mutableStateOf(false)
+    /** The mode was switched: kept in the app's settings (set by the app). */
+    var onModeChange: ((Boolean) -> Unit)? = null
+    /** Shows a page (0 edit, 1 color, 2 audio) – set by the app (Open in advanced mode goes to the color or audio page). */
+    var onShowPage: ((Int) -> Unit)? = null
+    /** Each clip's own settings that simple mode reads for its badges (keyframes, sound effects, opacity) – from the engine. */
+    var clipExtras by mutableStateOf<Map<Long, ClipExtras>>(emptyMap())
+    /** A track's own effects (the mixer's inserts) by audio track index: on/off and remove from a badge (set by the app). */
+    var trackFxOps: ((Int) -> AfxRackOps)? = null
+
+    /**
+     * Switch between simple and advanced mode: instant, the project stays exactly as it is. [keep]: the choice is kept in
+     * the settings (not when the experimental features are turned off – the choice waits for them to come back on).
+     */
+    fun switchMode(on: Boolean, keep: Boolean = true) {
+        if (simple == on) return
+        val wasMagnetic = magnetic
+        simple = on
+        // (a gap clip is selected only on the magnetic timeline; the rows of steps belong to the mode they came from)
+        if (wasMagnetic && !magnetic) selectedGap = null
+        dockRow = DockRow.NONE
+        if (keep) onModeChange?.invoke(on)
+    }
+    /**
+     * Position mode is on (the magnetic timeline's Position tool, set by the app): edits in the timeline overwrite and
+     * leave gap clips – moves, trims and Delete – instead of rippling.
+     */
+    var positionMode by mutableStateOf(false)
+    /** While a storyline clip is dragged or trimmed: its connected clips stay where they are (the pill over the timeline). */
+    var keepConnected by mutableStateOf(false)
+    /** What the magnetic timeline keeps with the project: disconnected clips and moved connection points. */
+    var magSide by mutableStateOf(MagSide())
+    /** The selected gap clip (magnetic timeline). */
+    var selectedGap by mutableStateOf<MGap?>(null)
     /** Playhead locked to the center; the timeline is dragged under it. */
     var centerPlayhead by mutableStateOf(false)
     /**
@@ -613,6 +801,7 @@ class EditorState(initial: List<Clip> = initialClips()) {
         val c = clips.firstOrNull { it.id == id } ?: return
         selectedTransition = null
         selectedCut = null
+        multiTransitions = emptySet()
         if (groupMembers(c).isNotEmpty()) {
             if (id in multi) clearSelection() else lassoSelect(setOf(id))
         } else {
@@ -660,13 +849,15 @@ class EditorState(initial: List<Clip> = initialClips()) {
         if (next.isEmpty()) { multi = emptySet(); selected = null }
     }
 
-    fun clearSelection() { selected = null; multi = emptySet(); multiCaptions = emptySet(); selectedTransition = null; selectedCaption = null; selectedCut = null }
+    fun clearSelection() { selected = null; multi = emptySet(); multiCaptions = emptySet(); multiTransitions = emptySet(); selectedTransition = null; selectedCaption = null; selectedCut = null; selectedGap = null }
 
     /**
-     * The selection marquee: clips [clipIds] and captions [captionIds]. A lone caption (no clips) becomes a normal
-     * selection; otherwise everything is selected as a group.
+     * The selection marquee: clips [clipIds], captions [captionIds] and transitions [transitionIds] (taken only with
+     * clips: they go with them when dragged). A lone caption (no clips) becomes a normal selection; otherwise everything
+     * is selected as a group.
      */
-    fun lassoSelectAll(clipIds: Set<Long>, captionIds: Set<Long>, add: Boolean) {
+    fun lassoSelectAll(clipIds: Set<Long>, captionIds: Set<Long>, add: Boolean, transitionIds: Set<Long> = emptySet()) {
+        multiTransitions = (if (add) multiTransitions else emptySet()) + (if (clipIds.isNotEmpty() || add) transitionIds else emptySet())
         val caps = if (add) multiCaptions + listOfNotNull(selectedCaption) + captionIds else captionIds
         if (caps.size == 1 && clipIds.isEmpty() && !(add && (multi.isNotEmpty() || selected != null))) {
             multiCaptions = emptySet(); multi = emptySet(); selected = null; selectedTransition = null
@@ -1017,10 +1208,12 @@ class EditorState(initial: List<Clip> = initialClips()) {
         commit(placeWithRipple(clips.filter { it.id != orig.id }, orig.copy(start = start, track = track)))
     }
 
-    /** How far out from the middle a track is: V1/A1 = 0, V2/A2 = 1, V3/A3 = 2. */
-    private fun levelOf(track: Int): Int = if (TRACKS[track].kind == TrackKind.VIDEO) 2 - track else track - 3
+    /** How far out from the middle a track is: V1/A1 = 0, V2/A2 = 1, V3/A3 = 2 … */
+    private fun levelOf(track: Int): Int = tracks.engineIndex(track)
     /** The track of the same kind as [like] at [level] (clamped to the tracks there are). */
-    private fun trackAtLevel(like: Int, level: Int): Int = level.coerceIn(0, 2).let { if (TRACKS[like].kind == TrackKind.VIDEO) 2 - it else 3 + it }
+    private fun trackAtLevel(like: Int, level: Int): Int =
+        if (tracks.getOrNull(like)?.kind == TrackKind.AUDIO) tracks.audioRow(level.coerceIn(0, tracks.audioCount - 1))
+        else tracks.videoRow(level.coerceIn(0, tracks.videoCount - 1))
     /** Where linked [partner] goes when [orig] moves to [track]: as many tracks out from the middle. */
     fun partnerTrack(orig: Clip, track: Int, partner: Clip): Int = trackAtLevel(partner.track, levelOf(partner.track) + levelOf(track) - levelOf(orig.track))
 
@@ -1038,7 +1231,7 @@ class EditorState(initial: List<Clip> = initialClips()) {
         // new clips: a split pops in sideways, everything else drops in from above
         for (c in next) if (c.id !in old) {
             val wasSplit = clips.any { it.track == c.track && it.start < c.start && it.end >= c.start - 0.001f && it.kind == c.kind && it.name == c.name }
-            popFrom[c.id] = if (wasSplit) Pair(c.start + 0.6f, c.track.toFloat()) else Pair(c.start, if (c.track <= 2) -3f else 8f)
+            popFrom[c.id] = if (wasSplit) Pair(c.start + 0.6f, c.track.toFloat()) else Pair(c.start, if (tracks.getOrNull(c.track)?.kind != TrackKind.AUDIO) -3f else tracks.size + 2f)
         }
         clips = next
         engineDriven = true
@@ -1064,7 +1257,7 @@ class EditorState(initial: List<Clip> = initialClips()) {
         val c = clips.firstOrNull { it.id == id } ?: return
         if (locked(c.track)) { onNotice?.invoke(Str.t(R.string.model_track_locked)); return }
         if (c.hold) { onNotice?.invoke(Str.t(R.string.model_freeze_no_direction)); return }
-        if (c.kind != ClipKind.VIDEO && c.kind != ClipKind.AUDIO) { onNotice?.invoke(Str.t(R.string.model_reverse_av_only)); return }
+        if (c.kind != ClipKind.VIDEO && c.kind != ClipKind.AUDIO && c.kind != ClipKind.MUSIC) { onNotice?.invoke(Str.t(R.string.model_reverse_av_only)); return }
         backend?.setReverse(listOf(id), !c.reverse)
     }
 
@@ -1136,6 +1329,8 @@ class EditorState(initial: List<Clip> = initialClips()) {
                 removing.remove(id)
                 if (ids.any { it in removing }) return
                 batches.remove(b)
+                // magnetic: storyline clips close up (or become gap clips) and take their connected clips
+                if (magnetic) { magDelete(ids, ripple); return }
                 backend?.let { it.removeMany(ids.toList(), ripple); return }
                 // local: from the back so the ripple shifts don't affect each other
                 var next = clips
@@ -1151,6 +1346,7 @@ class EditorState(initial: List<Clip> = initialClips()) {
         removing.remove(id)
         val ripple = pendingRemove.remove(id) ?: false
         val c = clips.firstOrNull { it.id == id } ?: return
+        if (magnetic) { magDelete(withPartners(listOf(id)), ripple); return }
         backend?.let { it.remove(id, ripple); return }
         var stagger = 0
         val next = clips.filter { it.id != id }.map {
@@ -1211,6 +1407,16 @@ class EditorState(initial: List<Clip> = initialClips()) {
         return out
     }
 
+    /**
+     * [nearestSnap] for one time that holds on to the point it is on ([held]): caught within [threshold], let go only
+     * past [STICKY_RELEASE] times it – a finger resting at the edge of the reach no longer catches and drops the point
+     * over and over (a buzz of clicks, the playhead jumping back and forth).
+     */
+    fun stickySnap(t: Float, candidates: List<Float>, threshold: Float, held: Float?): Pair<Float, Float>? {
+        if (held != null && abs(t - held) < threshold * STICKY_RELEASE && candidates.any { abs(it - held) < 1e-6f }) return Pair(held - t, held)
+        return nearestSnap(listOf(t), candidates, threshold)
+    }
+
     fun nearestSnap(times: List<Float>, candidates: List<Float>, threshold: Float): Pair<Float, Float>? {
         // Returns (offset to apply, snap point)
         var best: Pair<Float, Float>? = null
@@ -1253,13 +1459,20 @@ class TitleDraft {
     var template by mutableStateOf(se.gendut.klipp.engine.TitleTemplate.FREE)
     var anim by mutableStateOf(se.gendut.klipp.engine.TitleAnim.NONE)
     var lines by mutableStateOf(listOf<String>())
+    /** Simple mode's Text sheet: the style card and how long the text shows (SimpleText.kt). */
+    var simpleStyle by mutableStateOf(SimpleTitleStyle.ELEGANT)
+    var simpleLength by mutableStateOf(SimpleTitleLength.THREE)
 }
 
 /** The edit page's two views of the sequence: the timeline, or its transcript (same picture, playhead and selection). */
 enum class EditView { TIMELINE, TRANSCRIPT }
 
 /** The rows of steps that can replace the dock's actions for a selection. */
-enum class DockRow { NONE, SPEED, FREEZE, VOLUME, LABEL, MORE }
+enum class DockRow { NONE, SPEED, FREEZE, VOLUME, LABEL, MORE, MAGNETIC, BADGES }
 
 /** What the row for an empty selection adds. */
-enum class AddAction { MEDIA, SOUND, TITLE, CAPTIONS, VOICE }
+/** (FILTER and FORMAT: simple mode's bottom bar – the simple colour page in a sheet, and the project's format.) */
+enum class AddAction { MEDIA, SOUND, TITLE, CAPTIONS, VOICE, FILTER, FORMAT }
+
+/** A snap caught is let go this many times farther away than it catches (see EditorState.stickySnap). */
+const val STICKY_RELEASE = 1.8f

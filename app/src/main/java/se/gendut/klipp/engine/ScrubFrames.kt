@@ -26,7 +26,7 @@ import kotlin.math.roundToInt
  * Scrub frames: small images (long side [SIZE] px, [PER_SEC] per second) from each clip, decoded once in the
  * background (hardware decoder, sequentially – no seeks) and stored as JPEG in the app's cache.
  *
- * Most mobile editors do this (LumaFusion, CapCut, VN): while the finger drags, a low-res image is shown straight
+ * While the finger drags, a low-res image is shown straight
  * from the cache – never black, no waiting for the decoder – and the exact full-resolution frame when the finger
  * rests or lifts. Without a cache (yet) the nearest keyframe is used as before.
  */
@@ -49,6 +49,8 @@ object ScrubFrames {
     /** Playback is running: building waits (the decoder is needed for the picture being played). */
     @Volatile var paused = false
     private val building = ConcurrentHashMap<String, Job>()
+    /** Scrub frames whose file couldn't be read (missing, damaged). */
+    private val unreadable = ConcurrentHashMap.newKeySet<String>()
     private val memory = object : LinkedHashMap<String, ImageBitmap>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>?) = size > 72
     }
@@ -214,10 +216,21 @@ object ScrubFrames {
         return cands.minByOrNull { abs(it - sec) }
     }
 
-    /** The scrub frame if it's already in memory (immediate, for the composition). */
-    fun peek(media: Uri, sec: Double, lo: Double = 0.0, hi: Double = Double.MAX_VALUE): Pair<Double, ImageBitmap>? {
+    /**
+     * The scrub frame if it's already in memory (immediate, for the composition) – or, with [read], read from disk right
+     * here when it isn't (a small JPEG, a few milliseconds): the first frame of a clip the finger has just scrubbed into.
+     * Without it the clip before's picture stayed for a moment under the titles of the new place.
+     */
+    fun peek(media: Uri, sec: Double, lo: Double = 0.0, hi: Double = Double.MAX_VALUE, read: Boolean = false): Pair<Double, ImageBitmap>? {
         val t = nearestTime(media, sec, lo, hi) ?: return null
-        return synchronized(memory) { memory["$media@${(t * 1000).roundToInt()}"] }?.let { t to it }
+        val k = "$media@${(t * 1000).roundToInt()}"
+        synchronized(memory) { memory[k] }?.let { return t to it }
+        if (!read || k in unreadable) return null
+        val f = File(dirOf(media.toString()), "${(t * 1000).roundToInt()}.jpg")
+        // (a file that can't be read is tried once, not at every frame drawn)
+        val b = runCatching { BitmapFactory.decodeFile(f.path) }.getOrNull()?.asImageBitmap() ?: run { unreadable += k; return null }
+        synchronized(memory) { memory[k] = b }
+        return t to b
     }
 
     /** The scrub frame nearest [sec] (from memory or disk, a few milliseconds). */

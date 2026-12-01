@@ -111,8 +111,10 @@ object CompositionBuilder {
     }
 
     /**
-     * Audio sequence of pieces (one track, or the track's cross-dissolve pieces). Per piece: the clip's level and ramps,
-     * the clip's audio effects (the engine's DSP), the track's volume with automation × master, and the level meter.
+     * Audio sequence of pieces (one track, or the track's cross-dissolve pieces). Per piece: the clip's own stream and
+     * channels of its file (AudioChannels – a camera's separate microphone tracks are separate clips), the clip's level
+     * and ramps, the clip's audio effects (the engine's DSP), the track's volume with automation × master, and the level
+     * meter.
      */
     private fun audioSequence(
         pieces: List<AudioPiece>, total: Double, uriOf: (Long) -> Uri?, mediaDur: (Long) -> Double?,
@@ -123,13 +125,18 @@ object CompositionBuilder {
         var any = false
         val trackGain = dbToGain(track.volumeDb) * master
         for (p in pieces.sortedBy { it.start }) {
-            val uri = uriOf(p.item) ?: continue
+            val file = uriOf(p.item) ?: continue
+            // the clip's stream and channels: another file (a stream's stand-in) and/or a channel picker; none = as today
+            val pick = AudioChannels.resolve(file, uriOf(p.layoutItem) ?: file, p.stream, p.channels) ?: continue
+            val uri = pick.uri
+            val select = if (pick.picks.isEmpty()) emptyList() else listOf(AudioChannels.processor(pick.picks))
             if (p.start > t + 0.001) b.addGap(us(p.start - t))
             val speed = if (kotlin.math.abs(p.speed - 1.0) > 0.001) constantSpeed(p.speed.toFloat()) else null
             val chain = fx?.create(p.clip, p.afx) ?: 0L
             // the track's own effects (inserts) after the clip's: a chain per piece, so its state starts over at each
-            // piece (an echo's tail stops at the clip's end)
-            val trackChain = fx?.create(FxRegistry.trackKey(track.id), track.afx) ?: 0L
+            // piece (an echo's tail stops at the clip's end); a piece whose file holds the track's rendered effects
+            // plays only the track's effects after them
+            val trackChain = fx?.create(FxRegistry.trackKey(track.id), p.trackAfx ?: track.afx) ?: 0L
             val procs: List<androidx.media3.common.audio.AudioProcessor> = if (chain != 0L || trackChain != 0L) {
                 // effects between the clip's level (before) and the track's volume (after), as in the engine's mixer
                 listOfNotNull(
@@ -147,7 +154,7 @@ object CompositionBuilder {
                 EditedMediaItem.Builder(clipped(uri, p.srcIn, p.dur, p.speed))
                     .setDurationUs(mediaUs(mediaDur(p.item), p.srcIn, p.dur, p.speed))
                     .setRemoveVideo(true)
-                    .setEffects(androidx.media3.transformer.Effects(procs + stereoUpmix(), emptyList()))
+                    .setEffects(androidx.media3.transformer.Effects(select + procs + stereoUpmix(), emptyList()))
                     .apply { if (speed != null) setSpeed(speed) }
                     .build()
             )
@@ -281,11 +288,13 @@ object CompositionBuilder {
             val uri = uriOf(seg.src.item) ?: continue
             // freeze frame: the frame as an image (from the original, see FrameHolds); not ready yet = a gap until it is
             val holdSrc = seg.src as? SegSrc.Still
-            val still = holdSrc?.let { st -> FrameHolds.file(originalUriOf(st.item) ?: uri, st.sec) }
+            // a picture in the project (Stills): the image itself, as a freeze frame is shown, whatever part of it plays
+            val picture = (originalUriOf(seg.src.item) ?: uri).takeIf { Stills.isStillFile(it) }?.path?.let(::File)
+            val still = picture ?: holdSrc?.let { st -> FrameHolds.file(originalUriOf(st.item) ?: uri, st.sec) }
             if (holdSrc != null && still == null) continue
             // live playback with one renderer: the freeze frame as a short video, read on into by the same renderer (see
             // HoldVideos); made in the background – the image until it is there. Not next to HDR (the video is SDR).
-            val holdVideo = if (still == null || !oneRenderer || multi || cfr || Perf.cachedHdr(originalUriOf(holdSrc!!.item) ?: uri) == true) null
+            val holdVideo = if (still == null || !oneRenderer || multi || cfr || Perf.cachedHdr(originalUriOf(seg.src.item) ?: uri) == true) null
                 else HoldVideos.file(still, seg.dur).also { if (it == null) HoldVideos.ensure(still, seg.dur) }
             val src = seg.src as? SegSrc.Media ?: SegSrc.Media(seg.src.item, (seg.src as SegSrc.Still).sec, 1.0)
             // speed on the item (Media3's supported path). The old speed effect was driven by the audio –
@@ -347,9 +356,10 @@ object CompositionBuilder {
             val grade = c?.let { cl ->
                 val g = grades[cl.id] ?: return@let null
                 if (cachedPoint >= 0) g.effectsAfter(cachedPoint, if (liveGrades) cl.id else null, clock, main = liveGrades, filmRef = filmRef)
-                else g.effects(if (liveGrades) cl.id else null, main = liveGrades, clock = clock, filmRef = filmRef, hlg = hlg)
+                // (HLG from the grade only where it ends in OpenDRT – a clip that goes on after it, e.g. a film, is SDR and converted below)
+                else g.effects(if (liveGrades) cl.id else null, main = liveGrades, clock = clock, filmRef = filmRef, hlg = hlg && g.hlgReady)
             }.orEmpty() +
-                // Klipp Lab: in the HLG export a clip whose grade doesn't end in OpenDRT (ungraded) is SDR: to HLG (BT.2408)
+                // in the HLG export a clip whose grade doesn't end in OpenDRT (ungraded, a film last, a LUT) is SDR: to HLG (BT.2408)
                 listOfNotNull(if (hlg && c != null && grades[c.id]?.hlgReady != true) GradeNodeEffect(GradeNode(Int.MIN_VALUE + 1, sdrToHlg = true).params()) else null)
             // playback: 4K material is downscaled to the preview size before the nodes and the film (same
             // image on screen, a fraction of the work). The size of the file being played: the original (the node cache
@@ -604,7 +614,7 @@ object CompositionBuilder {
         plan?.layers?.forEach { l -> layerSequence(l, plan, videoUriOf, mdVideo, multi, clipTime, grades, liveGrades, nodeCache, uriOf, md, pw, ph, workW = ew, workH = eh, fps =  output?.outputFps(s.fps)?.takeIf { it > 0.0 } ?: s.fps, fillSlots = output != null, realStarts = realStarts, oneRenderer = output == null && LiveCuts.oneRenderer, hlg = output?.hlg == true)?.let { seqs += it } }
         val hasVideo = seqs.isNotEmpty()
         // export without audio (and pre-render): no audio sequences
-        val audio = if (output?.audio == false || range != null) emptyList() else q.audio.take(3)
+        val audio = if (output?.audio == false || range != null) emptyList() else q.audio
         val anySolo = audio.any { it.solo }
         for ((ti, t) in audio.withIndex()) {
             if (t.muted || (anySolo && !t.solo)) continue
@@ -626,12 +636,16 @@ object CompositionBuilder {
         if (hasVideo && plan != null) {
             val fx = ArrayList<androidx.media3.common.Effect>(videoEffects(look))
             if (!multi && plan.blackFades.isNotEmpty()) fx += BlackFade(plan.blackFades, TimeBase(plan.length, plan.origin).also { times += it }, plan.rendered)
+            // Klipp Lab: the project's matte (black bars of a cinema shape, with its reveal) over the whole picture -
+            // before the titles and captions, which stay on top of it
+            // (not in a pre-rendered piece: playback draws it over the pieces too, and their files don't depend on it)
+            if (range == null) Matte17u.value?.let { m -> fx += MatteEffect(m, TimeBase(plan.length, plan.origin).also { times += it }) }
             if (overlays && plan.overlays.isNotEmpty()) {
                 if (!multi) fx.add(0, androidx.media3.effect.Presentation.createForWidthAndHeight(plan.width, plan.height, androidx.media3.effect.Presentation.LAYOUT_SCALE_TO_FIT))
                 // titles and captions as separate overlays (they can show at the same time); captions on top
                 val tb = TimeBase(plan.total).also { times += it }
                 // titles that overlap (a dissolve between two) each in their own overlay
-                // (Klipp Lab: in the HLG export, the titles' and captions' SDR colours as HLG – SdrHlg)
+                // (in the HLG export, the titles' and captions' SDR colours as HLG – SdrHlg)
                 val toHlg = output?.hlg == true
                 val titles = overlayLanes(plan.overlays.filter { it.overlay !is Overlay.Caption }).map { TimedOverlay(it, false, plan.width, plan.height, tb, toHlg) }
                 // captions of several tracks at the same time: each in its own overlay too (one overlay draws one item at a
@@ -1032,8 +1046,8 @@ class ProgramPlayback(private val context: Context) {
     private fun keyOf(s: Snapshot, uriOf: (Long) -> Uri?): String {
         val q = s.sequence ?: return ""
         val sb = StringBuilder()
-        sb.append(playerLook).append(master).append(hdrCodecFailed).append(LiveGrades.structure(grades).hashCode()).append('#').append(q.width).append('x').append(q.height).append(q.captions).append('#')
-        for (t in q.video.take(3) + q.audio.take(3)) {
+        sb.append(playerLook).append(master).append(hdrCodecFailed).append(LiveGrades.structureKey(grades)).append('#').append(q.width).append('x').append(q.height).append(q.captions).append('#')
+        for (t in q.video + q.audio) {
             sb.append(t.id).append(t.enabled).append(t.muted).append(t.solo).append(t.volumeDb).append(t.transitions).append(t.volKf).append(t.autoMode)
                 .append(t.afx.map { it.copy(params = emptyMap()) }).append('|')
             // the audio effects' values change live in the chains (no rebuild) – only which effects exist counts
@@ -1056,6 +1070,7 @@ class ProgramPlayback(private val context: Context) {
         FrameHolds.ensure(context, FrameHolds.holdsOf(s, uriOf))
         // reversed clips: the files that run backwards, likewise in the background
         Reversals.ensure(context, s, uriOf)
+        AudioStreams.ensure(context, s, uriOf)
         // rendered sound effects (noise reduction, speech enhance): worked out in the background, the cards show it
         AudioRenders.ensure(context, s, uriOf)
         // the clips' first frame times (their in points on their own frames, see FrameSnap), likewise
@@ -1072,9 +1087,9 @@ class ProgramPlayback(private val context: Context) {
         val playable = RenderCache.playable(chunks, windows)
         edges = CutSeek.edgesOf(s, chunks)
         cuts = runCatching { CompositionBuilder.playPlan(s, uriOf, chunks)?.let { CutSeek.cutsOf(it.layers.lastOrNull()) } }.getOrNull() ?: CutSeek.cutsOf(s)
-        val key = "#render" + RenderCache.usedFiles(playable) + keyOf(s, uriOf) + "#hdr" + hdrMode + "#cache" + cacheUsage + "#preview" + VideoPipeline.previewShort + "/" + VideoPipeline.renderFull + "#dc" + DecodeCalibration.stamp + "#snap" + FrameSnap.revision + "#holds" + FrameHolds.revision + "#hv" + HoldVideos.revision + "#rev" + Reversals.revision + "#ar" + AudioRenders.revision +
+        val key = "#render" + RenderCache.usedFiles(playable) + keyOf(s, uriOf) + "#hdr" + hdrMode + "#cache" + cacheUsage + "#preview" + VideoPipeline.previewShort + "/" + VideoPipeline.renderFull + "#dc" + DecodeCalibration.stamp + "#snap" + FrameSnap.revision + "#holds" + FrameHolds.revision + "#hv" + HoldVideos.revision + "#rev" + Reversals.revision + "#ar" + AudioRenders.revision + "#as" + AudioStreams.revision +
             // the film's reference and the preview's downscale follow the sources' sizes: a size that came late rebuilds
-            "#sizes" + SourceSizes.revision + (if (CompositionBuilder.testUnscaledFilm) "#unscaled" else "")
+            "#sizes" + SourceSizes.revision + (if (CompositionBuilder.testUnscaledFilm) "#unscaled" else "") + "#matte" + Matte17u.key()
         // the grades' values go directly to the shader passes; only which nodes exist requires a rebuild
         LiveGrades.publish(grades)
         if (!force && key == lastKey && hasContent) {
@@ -1445,6 +1460,8 @@ object Exporter {
         runCatching { FrameHolds.await(context, FrameHolds.holdsOf(s, uriOf)) }.onFailure { return Result.failure(it) }
         // the reversed clips' files likewise (otherwise they played forwards in the file)
         runCatching { Reversals.await(context, s, uriOf) }.onFailure { return Result.failure(it) }
+        // audio clips of a file's second, third … stream: their stand-ins (otherwise they played the first stream)
+        runCatching { AudioStreams.await(context, s, uriOf) }
         // the rendered sound effects likewise (one that can't be made plays live)
         runCatching { AudioRenders.await(context, s, uriOf) }
         // the clips' first frame times in the originals (their in points on their own frames, see FrameSnap)
@@ -1503,7 +1520,13 @@ object Exporter {
         val out = File(context.cacheDir, "export_${System.currentTimeMillis()}.mp4")
         // the temporary file is deleted whatever happens (error, cancel, failed first HDR attempt, done)
         try {
-            return exportTo(context, comp, out, name, st, tenBit, expect, onProgress)
+            // Klipp Lab: File date › First clip - the first video clip's recording time, written into the file (Media3
+            // doesn't always carry it over, e.g. a Dolby Vision export came out dated now)
+            val firstDate = if (st.exportDate) null else runCatching {
+                q?.video.orEmpty().flatMap { it.clips }.filter { it.text == null }.minByOrNull { it.start }
+                    ?.let { uriOf(it.item) }?.let { recordedAt(context, it) }
+            }.getOrNull()
+            return exportTo(context, comp, out, name, st, tenBit, expect, onProgress, firstDate)
         } finally {
             out.delete()
         }
@@ -1567,7 +1590,21 @@ object Exporter {
         }.getOrDefault(false)
     }
 
-    private suspend fun exportTo(context: Context, comp: Composition, out: File, name: String, st: ExportSettings, tenBit: Boolean, expect: Pair<Int, Int>?, onProgress: (Int) -> Unit): Result<Uri> {
+    /** Klipp Lab: when a video was recorded (its own creation time), ms; null if it doesn't say. */
+    private fun recordedAt(context: Context, uri: Uri): Long? {
+        val r = android.media.MediaMetadataRetriever()
+        return try {
+            r.setDataSource(context, uri)
+            val d = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DATE) ?: return null
+            // "yyyyMMddTHHmmss.SSSZ" (sometimes without the milliseconds)
+            val digits = d.filter { it.isDigit() }
+            if (digits.length < 14 || digits.startsWith("1904") || digits.startsWith("1970")) return null
+            val f = java.text.SimpleDateFormat("yyyyMMddHHmmss", java.util.Locale.ROOT).apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }
+            f.parse(digits.substring(0, 14))?.time
+        } catch (_: Exception) { null } finally { runCatching { r.release() } }
+    }
+
+    private suspend fun exportTo(context: Context, comp: Composition, out: File, name: String, st: ExportSettings, tenBit: Boolean, expect: Pair<Int, Int>?, onProgress: (Int) -> Unit, firstDate: Long? = null): Result<Uri> {
         val result = transform(context, comp, out, st, tenBit, expect = expect, onProgress = onProgress)
         result.exceptionOrNull()?.let { return Result.failure(it) }
         // the copy stops at a cancel (its half entry removed) up to the moment it is published; once published, the file
@@ -1576,8 +1613,45 @@ object Exporter {
             val job = coroutineContext[kotlinx.coroutines.Job]
             // Klipp Lab: the export's own date instead of the first clip's (Export settings › File date)
             if (st.exportDate) runCatching { Mp4Date.setNow(out) }.onFailure { se.gendut.klipp.CrashReport.note("export date: ${it.message}") }
-            runCatching { saveToMovies(context, out, name) { job?.isActive == false } }
+            else if (firstDate != null) runCatching { Mp4Date.setNow(out, firstDate) }.onFailure { se.gendut.klipp.CrashReport.note("export date: ${it.message}") }
+            runCatching {
+                // the folder chosen for exports; one that can't be reached (its grant taken back, the card out, the
+                // folder gone) is said, and the file goes to Movies/Klipp rather than being lost after the whole render
+                val tree = ExportPlace.load(context)
+                val usable = ExportPlace.usable(context)
+                val folder = usable?.let { t -> runCatching { createInFolder(context, t, name) }.onFailure { se.gendut.klipp.CrashReport.note("export: chosen folder not written: ${it.message}") }.getOrNull() }
+                if (folder != null) saveToFolder(context, folder, out) { job?.isActive == false }
+                else {
+                    if (tree != null) lastResult = listOfNotNull(lastResult, Str.t(R.string.playback_place_unreachable, ExportPlace.label(context, tree))).joinToString(" · ")
+                    saveToMovies(context, out, name) { job?.isActive == false }
+                }
+            }
         }
+    }
+
+    /** A new file [name].mp4 in the chosen folder [tree] (Android adds " (1)" to a name already taken). */
+    private fun createInFolder(context: Context, tree: Uri, name: String): Uri {
+        val dir = android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, android.provider.DocumentsContract.getTreeDocumentId(tree))
+        return android.provider.DocumentsContract.createDocument(context.contentResolver, dir, "video/mp4", "$name.mp4")
+            ?: error(Str.t(R.string.playback_create_file_failed))
+    }
+
+    /** [file] → the new document [uri] in the chosen folder; a half file is removed (as from Movies). */
+    private fun saveToFolder(context: Context, uri: Uri, file: File, cancelled: () -> Boolean): Uri {
+        val resolver = context.contentResolver
+        // recorded before a byte is written: if the process dies in the copy, the next start removes the half file
+        ExportGuard.writing(context, uri)
+        try {
+            (resolver.openOutputStream(uri, "w") ?: error(Str.t(R.string.playback_write_file_failed))).use { o -> file.inputStream().use { copyFile(it, o, file.length(), cancelled) } }
+            ExportLatch.atPublished()
+            ExportGuard.published(context)
+        } catch (e: Exception) {
+            runCatching { android.provider.DocumentsContract.deleteDocument(resolver, uri) }
+            throw e
+        } finally {
+            file.delete()
+        }
+        return uri
     }
 
     /**

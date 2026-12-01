@@ -225,7 +225,6 @@ object TitleArt {
 
     fun draw(t: TextSnap, w: Int, h: Int): Bitmap = draw(t, w, h, 1f, null)
 
-    // From Klipp 0.22.0 by Flabbjaxaren (64a5e51): titles whose text goes past the frame show whole when scaled down
     /**
      * The part of the title's own picture that is drawn, as fractions of the [w]×[h] frame ([FRAME] = the frame), and
      * the resolution [k] it is drawn at. Text that goes past the frame (a big title, then scaled down) is drawn too:

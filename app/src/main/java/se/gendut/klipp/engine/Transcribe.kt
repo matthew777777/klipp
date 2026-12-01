@@ -201,8 +201,8 @@ object SpeechModels {
 object SpeechAudio {
     const val RATE = 16_000
 
-    /** [from]–[to] seconds in the file. The decoder is the hardware/system one; mixed down to mono and resampled. */
-    suspend fun decode(context: Context, uri: Uri, from: Double, to: Double): FloatArray = withContext(Dispatchers.Default) {
+    /** [from]–[to] seconds in the file. The decoder is the hardware/system one; mixed down to mono and resampled to [target] Hz. */
+    suspend fun decode(context: Context, uri: Uri, from: Double, to: Double, target: Int = RATE): FloatArray = withContext(Dispatchers.Default) {
         val ex = MediaExtractorCompat(androidx.media3.extractor.DefaultExtractorsFactory(), androidx.media3.datasource.DefaultDataSource.Factory(context))
         try {
             ex.setDataSource(uri, 0)
@@ -211,7 +211,7 @@ object SpeechAudio {
             ex.selectTrack(track)
             val fmt = ex.getTrackFormat(track)
             val codec = MediaCodec.createDecoderByType(fmt.getString(MediaFormat.KEY_MIME)!!)
-            val out = FloatArrayBuilder(((to - from).coerceAtLeast(0.0) * RATE).toInt() + RATE)
+            val out = FloatArrayBuilder(((to - from).coerceAtLeast(0.0) * target).toInt() + target)
             try {
                 codec.configure(fmt, null, null, 0)
                 codec.start()
@@ -219,7 +219,7 @@ object SpeechAudio {
                 var rate = runCatching { fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE) }.getOrDefault(48_000)
                 var channels = runCatching { fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT) }.getOrDefault(2)
                 var float = false
-                val rs = Resampler()
+                val rs = Resampler(target)
                 val info = MediaCodec.BufferInfo()
                 var inputDone = false
                 while (true) {
@@ -274,14 +274,14 @@ object SpeechAudio {
         }
     }
 
-    /** Resampling to 16 kHz: the mean over each output sample's interval (low-pass and decimation in one). */
-    private class Resampler {
+    /** Resampling (to 16 kHz for speech): the mean over each output sample's interval (low-pass and decimation in one). */
+    private class Resampler(private val target: Int) {
         private var acc = 0f
         private var n = 0
         private var pos = 0.0
         fun push(v: Float, rate: Int, out: FloatArrayBuilder) {
             acc += v; n++
-            pos += RATE.toDouble() / rate
+            pos += target.toDouble() / rate
             while (pos >= 1.0) {
                 out.add(if (n > 0) acc / n else v)
                 acc = 0f; n = 0
@@ -500,6 +500,9 @@ object AutoCaptions {
     var running by mutableStateOf(false)
         private set
     private var job: Job? = null
+    /** The job running is a model download (not a transcription of some clip). */
+    var downloading by mutableStateOf(false)
+        private set
 
     /** Downloads the model (a separate step, so you see the size before anything is downloaded). */
     fun download(context: Context, model: SpeechModel) {
@@ -508,6 +511,7 @@ object AutoCaptions {
         progress = 0f
         phase = Str.t(R.string.transcribe_downloading, model.bytes / 1_000_000)
         running = true
+        downloading = true
         job = scope.launch {
             try {
                 SpeechModels.download(context, model) { p -> scope.launch { progress = p } }
@@ -522,6 +526,74 @@ object AutoCaptions {
                 progress = null
                 phase = ""
                 running = false
+                downloading = false
+            }
+        }
+    }
+
+    /** Whether a word transcript in [language] with [model] also wants the word-edge model, still missing. */
+    fun needsAligner(context: Context, model: SpeechModel, language: String): Boolean =
+        SpeechChoice.whisperLanguage(model, language) == WordAligner.LANGUAGE && WordAligner.enabled(context) && !WordAligner.ready(context)
+
+    /** What [downloadForWords] fetches: the speech model, plus the word-edge model when it is switched on and missing. */
+    fun downloadBytes(context: Context, model: SpeechModel, language: String): Long =
+        model.bytes + if (needsAligner(context, model, language)) WordAligner.BYTES else 0L
+
+    /** Everything a word transcript needs, in one go: the speech model, then the word-edge model when it is wanted. */
+    fun downloadForWords(context: Context, model: SpeechModel, language: String) {
+        if (running) return
+        val aligner = needsAligner(context, model, language)
+        if (!aligner) { download(context, model); return }
+        if (SpeechModels.ready(context, model)) { downloadAligner(context); return }
+        message = null
+        progress = 0f
+        val total = model.bytes + WordAligner.BYTES
+        phase = Str.t(R.string.transcribe_downloading, total / 1_000_000)
+        running = true
+        downloading = true
+        job = scope.launch {
+            try {
+                SpeechModels.download(context, model) { p -> scope.launch { progress = p * model.bytes / total } }
+                WordAligner.download(context) { p -> scope.launch { progress = (model.bytes + p * WordAligner.BYTES) / total } }
+                message = Str.t(R.string.transcribe_downloaded)
+                modelRevision++
+            } catch (e: CancellationException) {
+                message = Str.t(R.string.transcribe_canceled)
+                throw e
+            } catch (e: Throwable) {
+                message = Str.t(R.string.transcribe_download_failed, Str.netError(e))
+            } finally {
+                progress = null
+                phase = ""
+                running = false
+                downloading = false
+            }
+        }
+    }
+
+    /** Downloads the word-edge model ([WordAligner], Swedish). */
+    fun downloadAligner(context: Context) {
+        if (running) return
+        message = null
+        progress = 0f
+        phase = Str.t(R.string.transcribe_downloading, WordAligner.BYTES / 1_000_000)
+        running = true
+        downloading = true
+        job = scope.launch {
+            try {
+                WordAligner.download(context) { p -> scope.launch { progress = p } }
+                message = Str.t(R.string.transcribe_downloaded)
+                modelRevision++
+            } catch (e: CancellationException) {
+                message = Str.t(R.string.transcribe_canceled)
+                throw e
+            } catch (e: Throwable) {
+                message = Str.t(R.string.transcribe_download_failed, Str.netError(e))
+            } finally {
+                progress = null
+                phase = ""
+                running = false
+                downloading = false
             }
         }
     }
@@ -603,6 +675,11 @@ object AutoCaptions {
         val total = durations.values.sum().coerceAtLeast(1e-3)
         var done = 0.0
         var count = 0
+        // exact word edges (Swedish): the CTC model is loaded once for the job, on first use
+        val lang = SpeechChoice.whisperLanguage(model, language)
+        val align = lang == WordAligner.LANGUAGE && WordAligner.enabled(context) && WordAligner.ready(context)
+        var aligner: WordAligner.Session? = null
+        try {
         for ((i, item) in items.withIndex()) {
             val uri = controller.uriOf(item) ?: continue
             val len = durations[item] ?: 0.0
@@ -618,7 +695,17 @@ object AutoCaptions {
                     val part = b - a
                     // one word per segment (max_len 1 with word splitting), with token timestamps
                     val json = recognize(pcm, 1) { pct -> progress = ((base + part * pct / 100.0) / total).toFloat().coerceIn(0f, 1f) }
-                    words += SpeechText.words(json, a)
+                    val heard = SpeechText.words(json, a)
+                    if (align && heard.isNotEmpty()) {
+                        phase = Str.t(R.string.transcribe_aligning, i + 1, items.size)
+                        val s = aligner ?: withContext(Dispatchers.IO) { WordAligner.Session(context) }.also { aligner = it }
+                        val t0 = System.nanoTime()
+                        // (times relative to the decoded piece, then back to media seconds)
+                        val exact = runCatching { WordAligner.align(s, pcm, heard.map { it.copy(start = it.start - a, end = it.end - a) }) }
+                            .onFailure { if (it is CancellationException) throw it; se.gendut.klipp.CrashReport.note("align: ${it.message}") }.getOrNull()
+                        se.gendut.klipp.CrashReport.note("align: %.1f s for %.1f s of audio".format(java.util.Locale.ROOT, (System.nanoTime() - t0) / 1e9, part))
+                        words += exact?.map { it.copy(start = it.start + a, end = it.end + a) } ?: heard
+                    } else words += heard
                 }
                 done += b - a
                 progress = (done / total).toFloat().coerceIn(0f, 1f)
@@ -628,6 +715,9 @@ object AutoCaptions {
             if (words.isNotEmpty()) controller.setTranscript(item, SpeechChoice.whisperLanguage(model, language).takeIf { it != "auto" } ?: "", words)
             else controller.deleteTranscript(item)
             count += words.size
+        }
+        } finally {
+            aligner?.let { withContext(NonCancellable + Dispatchers.IO) { it.close() } }
         }
         return count
     }

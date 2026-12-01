@@ -25,8 +25,15 @@ import se.gendut.klipp.ClipKind
 import se.gendut.klipp.EditBackend
 import se.gendut.klipp.EditorState
 import se.gendut.klipp.R
+import se.gendut.klipp.toMClip
 import se.gendut.klipp.Str
-import se.gendut.klipp.TRACKS
+import se.gendut.klipp.TrackDef
+import se.gendut.klipp.TrackKind
+import se.gendut.klipp.a1Row
+import se.gendut.klipp.audioRow
+import se.gendut.klipp.trackRows
+import se.gendut.klipp.v1Row
+import se.gendut.klipp.videoRow
 import kotlin.math.abs
 
 /**
@@ -53,6 +60,9 @@ class ProjectController(
             android.system.Os.setenv("HOME", context.filesDir.absolutePath, true)
         }
         Reversals.onMessage = onMessage
+        // ProRes sources are converted in the background (ProRes): a finished one swaps in as the clip's file
+        ProRes.onMessage = onMessage
+        ProRes.onChange = { scope.launch { refresh(force = true) } }
     }
     val engine = Engine()
     var snapshot by mutableStateOf(Snapshot.EMPTY)
@@ -101,14 +111,20 @@ class ProjectController(
     /** Set if a project couldn't be opened and neither could the previous one – nothing is then saved over the files. */
     private var saveBlocked = false
 
+    // the open project's side of the MotionCam develops (McrawStore): set while this controller lives
+    private val mcrawRelink: (Uri, Uri) -> Unit = { old, new -> relinkMcraw17u(old, new) }
+    private val mcrawHas: (Uri) -> Boolean = { u -> uris.containsValue(u) }
+    private val mcrawRemove: (Uri) -> Unit = { u -> uris.filterValues { it == u }.keys.toList().takeIf { it.isNotEmpty() }?.let { deleteMedia(it, emptyList()) } }
+    // (an import done: what it left as placeholders is developed now, not at the project's next change)
+    private val mcrawKick: () -> Unit = { runCatching { McrawStore17u.finishDrafts(context, uris.values.toList()) } }
+
     init {
         state.backend = this
         state.props = this
-        McrawStore17u.relink = { old, new -> relinkMcraw17u(old, new) }
-        McrawStore17u.has = { u -> uris.containsValue(u) }
-        McrawStore17u.remove = { u -> uris.filterValues { it == u }.keys.toList().takeIf { it.isNotEmpty() }?.let { deleteMedia(it, emptyList()) } }
-        // (an import done: what it left as placeholders is developed now, not at the project's next change)
-        McrawStore17u.kick = { runCatching { McrawStore17u.finishDrafts(context, uris.values.toList()) } }
+        McrawStore17u.relink = mcrawRelink
+        McrawStore17u.has = mcrawHas
+        McrawStore17u.remove = mcrawRemove
+        McrawStore17u.kick = mcrawKick
     }
 
     /**
@@ -124,7 +140,7 @@ class ProjectController(
                 val ok = engine.tryExec("media.relink", JSONObject().put("item", id)
                     .put("path", FdPath.of(pfd.fd, displayName(new), context.contentResolver.getType(new))).put("force", true)).isSuccess
                 if (ok) {
-                    fds += pfd; uris[id] = new; n++
+                    fds += pfd; uris[id] = new; offline.remove(id); n++
                     // a placeholder's media takes the clip's own name (it showed "…_placeholder_…")
                     // (the media and its clips already on the timeline: a clip keeps the name it was put in with - lut95)
                     if (Placeholder17u.isPlaceholder(old)) Placeholder17u.clipName(old)?.let { name ->
@@ -142,13 +158,45 @@ class ProjectController(
     /** Set by the UI: opens the file picker for captions. */
     var captionPicker: (() -> Unit)? = null
 
-    /** The media item's file; negative ids = reversed clips' files ([Reversals]). */
-    fun uriOf(item: Long): Uri? = if (item < 0) RenderCache.uriOf(item) ?: AudioRenders.uriOf(item) ?: Reversals.uriOf(item) else uris[item]
+    /**
+     * The file to decode for a media item; negative ids = reversed clips' files ([Reversals]). A ProRes source decodes
+     * from its intermediate ([ProRes.playable]) – none until it is converted.
+     */
+    fun uriOf(item: Long): Uri? = if (item < 0) RenderCache.uriOf(item) ?: AudioRenders.uriOf(item) ?: Reversals.uriOf(item) else uris[item]?.let { ProRes.playable(it) }
 
-    /** [uriOf] as it is now, for work that outlives this controller (the export: its screen may close). */
+    /**
+     * [uriOf] as it is now, for work that outlives this controller (the export: its screen may close). The addresses are
+     * taken now; a ProRes intermediate is looked up when asked (the export may wait for one, see [proResWaiting]).
+     */
     fun frozenUris(): (Long) -> Uri? {
         val m = HashMap(uris)
-        return { item -> if (item < 0) RenderCache.uriOf(item) ?: AudioRenders.uriOf(item) ?: Reversals.uriOf(item) else m[item] }
+        return { item -> if (item < 0) RenderCache.uriOf(item) ?: AudioRenders.uriOf(item) ?: Reversals.uriOf(item) else m[item]?.let { ProRes.playable(it) } }
+    }
+
+    /** The project's own file for an item (the original, also for a ProRes source). */
+    fun originalUriOf(item: Long): Uri? = uris[item]
+
+    /** A ProRes source's conversion state for the media panel; null = not ProRes. */
+    fun proResStatus(item: Long): ProRes.Status? = uris[item]?.let { ProRes.statusOf(it) }
+
+    /** The sequence's ProRes sources whose intermediate isn't ready (the export waits for them). */
+    fun proResWaiting(): List<Uri> = sequenceSources().filter { ProRes.isProRes(it) == true && ProRes.playable(it) == null }
+
+    /** A sequence's ProRes source that couldn't be converted: its name and the reason (the export refuses). */
+    fun proResFailure(): Pair<String, String>? = snapshot.sequence?.let { q ->
+        (q.video + q.audio).flatMap { it.clips }.map { it.item }.distinct().firstNotNullOfOrNull { item ->
+            (proResStatus(item) as? ProRes.Status.Failed)?.let { f -> (snapshot.media.firstOrNull { it.id == item }?.name ?: "") to f.message }
+        }
+    }
+
+    private fun sequenceSources(): List<Uri> = snapshot.sequence?.let { q ->
+        (q.video + q.audio).flatMap { it.clips }.filter { it.text == null }.mapNotNull { uris[it.item] }.distinct()
+    }.orEmpty()
+
+    /** Looks at newly opened files (on a background thread): ProRes ones get no player until converted. */
+    private suspend fun probeProRes(list: Collection<Uri>) {
+        if (list.isEmpty()) return
+        withContext(kotlinx.coroutines.Dispatchers.IO) { for (u in list) runCatching { ProRes.probe(context, u) } }
     }
 
     // ------------------------------------------------------------------ missing files
@@ -183,6 +231,36 @@ class ProjectController(
                 saveLocked()
             }
             onMessage(Str.t(R.string.projectcontroller_relinked, found, missing.size))
+        } finally {
+            busy = false
+        }
+    }
+
+    /**
+     * Missing files that came from Klipp's own video picker (MediaStore addresses): they are readable only with the
+     * videos read permission, not a permission of their own – denied or withdrawn, they go offline. They come back as
+     * they were once the permission is there again ([reopenFromLibrary]).
+     */
+    val missingFromLibrary: Boolean get() = offline.values.any { it.authority == android.provider.MediaStore.AUTHORITY }
+
+    /** Opens the missing MediaStore files again at their own addresses (after the videos permission was given). */
+    fun reopenFromLibrary() = scope.launch {
+        val todo = offline.filterValues { it.authority == android.provider.MediaStore.AUTHORITY }
+        if (todo.isEmpty()) return@launch
+        busy = true
+        try {
+            var found = 0
+            editLock.withLock {
+                for ((id, u) in todo) {
+                    val pfd = withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { context.contentResolver.openFileDescriptor(u, "r") }.getOrNull() } ?: continue
+                    val ok = engine.tryExec("media.relink", JSONObject().put("item", id)
+                        .put("path", FdPath.of(pfd.fd, displayName(u), context.contentResolver.getType(u))).put("force", true)).isSuccess
+                    if (ok) { fds += pfd; uris[id] = u; offline.remove(id); found++ } else runCatching { pfd.close() }
+                }
+                refresh()
+                saveLocked()
+            }
+            if (found > 0) onMessage(Str.t(R.string.projectcontroller_relinked, found, todo.size))
         } finally {
             busy = false
         }
@@ -247,14 +325,22 @@ class ProjectController(
                     try {
                         runCatching { context.contentResolver.takePersistableUriPermission(pickedUri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
                         val craw = if (name.endsWith(".craw", ignoreCase = true)) CrawSource(pickedUri, crawSettings) else null
+                        // developing takes a while (seconds per second of 4K): say so, once per import
+                        if (craw != null && developed.isEmpty()) onMessage(Str.t(R.string.craw_developing))
+                        // a picture: upright, at most 4096 px, in a format the engine reads (see Stills)
+                        val image = craw == null && Stills.isImage(context, pickedUri)
                         val converted = craw?.let {
                             val output = newDevelopedFile(project)
                             developed += output
                             CrawImport.convert(context, pickedUri, output, it.settings, name)
                             output
-                        }
+                        } ?: if (image) Stills.normalize(context, pickedUri, mediaDirOf(project)).first.also { developed += it } else null
                         val uri = converted?.let(Uri::fromFile) ?: pickedUri
-                        val mime = if (converted != null) "video/mp4" else context.contentResolver.getType(uri)
+                        val mime = when {
+                            converted != null && image -> if (converted.name.endsWith(".png")) "image/png" else "image/jpeg"
+                            converted != null -> "video/mp4"
+                            else -> context.contentResolver.getType(uri)
+                        }
                         val fd = context.contentResolver.openFileDescriptor(uri, "r") ?: error("Cannot open $name")
                         opened += ImportSource(uri, fd, name, FdPath.of(fd.fd, converted?.name ?: name, mime), converted, craw)
                     } catch (e: CancellationException) {
@@ -294,17 +380,19 @@ class ProjectController(
                         engine.tryExec("clip.rename", JSONObject().put("item", id).put("name", opened[k].name))
                     }
                     errors += r.optJSONArray("errors")?.length() ?: 0
+                    // ProRes? (before anything is built from the new files: a ProRes original has no decoder)
+                    probeProRes(used.map { opened[it].uri })
                     val snap = engine.snapshot()
                     if (snap.sequence == null) {
-                        val first = snap.media.firstOrNull { it.hasVideo }
+                        // (the first video's size and rate – not a picture's: a phone photo is 3:4 and has no frame rate)
+                        val first = snap.media.firstOrNull { it.hasVideo && !it.still }
                         val p = newSeqParams()
                         if (first != null && first.width > 0) {
                             // (the rate the frames are at, measured from the file: a file can state another – see MediaProbe.rateOf)
-                            val measured = withContext(kotlinx.coroutines.Dispatchers.IO) { uris[first.id]?.let { MediaProbe.probe(context, it)?.fps } }
-                            // Klipp Lab: a MotionCam quick develop (or its placeholder) is half size – the project gets the full develop's size
-                            // (a placeholder left the project at 2048×1280 - lut96b)
+                            val measured = withContext(kotlinx.coroutines.Dispatchers.IO) { uriOf(first.id)?.let { MediaProbe.probe(context, it)?.fps } }
+                            // a MotionCam quick develop (or its placeholder) is half size: the project gets the full develop's size
                             val k = if (McrawStore17u.isDraft(context, uris[first.id]) || Placeholder17u.isDraft(uris[first.id])) 2 else 1
-                            p.put("width", first.width * k).put("height", first.height * k).put("fps", seqFps ?: firstFps(measured ?: first.fps, uris[first.id]))
+                            p.put("width", first.width * k).put("height", first.height * k).put("fps", seqFps ?: firstFps(measured ?: first.fps, uriOf(first.id)))
                         } else seqFps?.let { p.put("fps", it) }
                         engine.exec("file.newSequence", p)
                     }
@@ -323,7 +411,7 @@ class ProjectController(
             }
             onMessage(when {
                 errors > 0 -> Str.p(R.plurals.projectcontroller_files_import_failed, errors, errors)
-                added > 0 -> Str.t(R.string.projectcontroller17u_added, added)
+                added > 0 -> Str.p(R.plurals.projectcontroller_clips_added, added, added)
                 else -> Str.p(R.plurals.projectcontroller_clips_imported, count, count)
             })
         } catch (e: CancellationException) {
@@ -344,6 +432,15 @@ class ProjectController(
             developed.filterNot { it in retained }.forEach { it.delete() }
             busy = false
         }
+    }
+
+    private fun dropDeveloped(old: Uri?, project: String) {
+        val file = old?.takeIf { it.scheme == "file" }?.path?.let(::File) ?: return
+        if (file.parentFile != mediaDirOf(project) || uris.values.any { it == old }) return
+        val path = old.toString()
+        val refs = projectDir.listFiles { f -> f.name.endsWith(".media.json") }.orEmpty().toList() + versionDir(project).listFiles().orEmpty()
+        if (refs.any { runCatching { it.readText().contains(path) }.getOrDefault(true) }) return
+        file.delete()
     }
 
     /** Replaces the editable file for every timeline occurrence of this source. */
@@ -372,12 +469,16 @@ class ProjectController(
                 engine.exec("media.relink", JSONObject().put("item", item).put("path", path).put("force", true))
                 linked = true
                 fds += pfd
+                val previous = uris[item]
                 uris[item] = Uri.fromFile(file)
                 offline.remove(item)
                 crawSources[item] = source.copy(settings = settings)
                 onRelink(source.settings)
                 refresh(force = true)
                 saveLocked()
+                // the editing copy it replaced (a full-size 10-bit file per development) goes, unless something still
+                // names it: another item, a copy of the project or one of its kept versions
+                withContext(Dispatchers.IO) { dropDeveloped(previous, project) }
             }
             onMessage(Str.t(R.string.craw_developed))
         } catch (e: CancellationException) {
@@ -415,17 +516,7 @@ class ProjectController(
         return if (ok(probed)) normalizeFps(probed!!) else 30.0
     }
 
-    private fun normalizeFps(f: Double): Double {
-        // phone video often reports e.g. 29.98 or 59.93 – round to standard values
-        // Klipp Lab: phones record a variable frame rate whose average can lie further off (a Xiaomi 17 Ultra 60 fps
-        // clip measured 58.6 and became a 58.598 fps project: every frame on a slightly slow grid, some dropped). The
-        // NTSC rates only when the file is really on one; otherwise the nearest whole standard rate within 4 %
-        // (high frame rates included: 100, 120, 240).
-        val ntsc = listOf(23.976, 29.97, 59.94, 119.88)
-        ntsc.firstOrNull { abs(it - f) < 0.03 }?.let { return it }
-        val std = listOf(24.0, 25.0, 30.0, 48.0, 50.0, 60.0, 90.0, 100.0, 120.0, 240.0)
-        return std.minBy { abs(it - f) }.takeIf { abs(it - f) <= it * 0.04 } ?: f
-    }
+    private fun normalizeFps(f: Double): Double = standardFps(f)
 
     private fun displayName(u: Uri): String =
         runCatching {
@@ -491,6 +582,9 @@ class ProjectController(
         }
         // (the file's address is kept – undo brings the media back)
         refresh()
+        // a ProRes source no other item uses: its conversion stops (made again if undo brings it back)
+        val live = snapshot.media.mapNotNull { uris[it.id]?.toString() }.toSet()
+        for (id in all) uris[id]?.takeIf { it.toString() !in live }?.let { ProRes.cancel(it) }
     }
 
     /** All media in the bin and its sub-bins. */
@@ -504,6 +598,13 @@ class ProjectController(
      * the engine's playhead on the first of them. Runs inside an undo group under the edit lock. Returns how many went in.
      */
     private suspend fun insertAtEnd(ids: List<Long>): Int {
+        // magnetic timeline: appended to the storyline (sound-only items connected at the playhead)
+        if (state.magnetic) {
+            var n = 0
+            val at = state.playhead.toDouble()
+            runMagnetic(Str.t(R.string.projectcontroller_undo_add_to_timeline), { placeAfterAll(ids, at).also { n = it.size } }) { m, placed -> m.append(placed) }
+            return n
+        }
         val now = engine.snapshot()
         val fps = now.fps
         val start = now.sequence?.duration ?: 0.0
@@ -519,17 +620,17 @@ class ProjectController(
         return n
     }
 
-    /** Klipp Lab: the media panel's "Add to timeline" – the selected clips at the end, in the order they were selected. */
+    /** The media panel's "Add to timeline" – the selected clips at the end, in the order they were selected. */
     fun appendToTimeline(items: List<Long>) = scope.launch { editLock.withLock {
         var n = 0
         try {
-            group(Str.t(R.string.projectcontroller17u_undo_add)) {
+            group(Str.t(R.string.projectcontroller_undo_add_to_timeline)) {
                 if (snapshot.sequence == null) engine.exec("file.newSequence", newSeqParams())
                 n = insertAtEnd(items)
             }
             refresh()
             if (n > 0) state.playhead = snapshot.playhead.toFloat()
-            onMessage(Str.t(R.string.projectcontroller17u_added, n))
+            onMessage(Str.p(R.plurals.projectcontroller_clips_added, n, n))
         } catch (e: Exception) {
             onMessage(e.message ?: Str.t(R.string.projectcontroller_edit_failed))
         }
@@ -537,6 +638,7 @@ class ProjectController(
 
     /** Insert (or overwrite) the source's marked range at the timeline playhead. */
     fun editFromSource(item: Long, atSec: Double, overwrite: Boolean, onDone: () -> Unit = {}) = scope.launch { editLock.withLock {
+        if (state.magnetic) { magneticFromSource(item, atSec, if (overwrite) SourceEdit.OVERWRITE else SourceEdit.INSERT, onDone); return@withLock }
         try {
             group(Str.t(if (overwrite) R.string.projectcontroller_undo_overwrite else R.string.projectcontroller_undo_insert)) {
                 if (snapshot.sequence == null) engine.exec("file.newSequence", newSeqParams())
@@ -551,6 +653,71 @@ class ProjectController(
             onMessage(e.message ?: Str.t(R.string.projectcontroller_edit_failed))
         }
     } }
+
+    /** How the source's marked part goes onto a magnetic timeline. */
+    enum class SourceEdit { INSERT, OVERWRITE, CONNECT, REPLACE }
+
+    /**
+     * The source's marked part replaces a storyline clip (magnetic timeline): the selected one, else the one at the
+     * timeline playhead [atSec]. It keeps its own length; what follows moves with it.
+     */
+    fun replaceFromSource(item: Long, atSec: Double, onDone: () -> Unit = {}) = scope.launch { editLock.withLock {
+        magneticFromSource(item, atSec, SourceEdit.REPLACE, onDone)
+    } }
+
+    /** The source's marked part connected at the timeline playhead (magnetic timeline). */
+    fun connectFromSource(item: Long, atSec: Double, onDone: () -> Unit = {}) = scope.launch { editLock.withLock {
+        magneticFromSource(item, atSec, SourceEdit.CONNECT, onDone)
+    } }
+
+    /**
+     * The source's marked part onto the magnetic timeline at [atSec]: inserted into the storyline (a clip there is cut,
+     * what follows moves on with its connected clips), over it (overwrite: nothing moves) or connected above it. A
+     * sound-only item is always connected. The caller holds [editLock].
+     */
+    private suspend fun magneticFromSource(item: Long, atSec: Double, how: SourceEdit, onDone: () -> Unit) {
+        try {
+            val label = Str.t(when (how) {
+                SourceEdit.OVERWRITE -> R.string.projectcontroller_undo_overwrite
+                SourceEdit.INSERT -> R.string.projectcontroller_undo_insert
+                SourceEdit.CONNECT -> R.string.magnetic_undo_connect
+                SourceEdit.REPLACE -> R.string.realmode_replace
+            })
+            val m = engine.snapshot().media.firstOrNull { it.id == item } ?: return
+            val ok = when {
+                how == SourceEdit.CONNECT || !m.hasVideo -> group(label) {
+                    if (engine.snapshot().sequence == null) engine.exec("file.newSequence", newSeqParams())
+                    placeConnected(item, atSec)
+                }
+                how == SourceEdit.OVERWRITE -> group(label) {
+                    if (engine.snapshot().sequence == null) engine.exec("file.newSequence", newSeqParams())
+                    val p = JSONObject().put("item", item).put("track", "V1").put("time", frameTicks(atSec)).put("insert", false)
+                    if (m.hasAudio) p.put("audioTrack", "A1")
+                    engine.tryExec("timeline.place", p).complaint()?.let { onMessage(friendly(it)); false } ?: true
+                }
+                how == SourceEdit.REPLACE -> {
+                    // the clip it replaces, before anything is placed: the selected storyline clip, else the one at the playhead
+                    val target = magNow().let { mt -> state.selected?.let { mt.leadOf(it) }?.takeIf { mt.isPrimary(it) } ?: mt.storylineClipAt(atSec.toFloat()) }
+                    if (target == null) { onMessage(Str.t(R.string.magnetic_replace_nothing)); false }
+                    else runMagnetic(label, { placeAfterAll(listOf(item), atSec) }) { mt, placed -> placed.firstOrNull()?.let { mt.replace(target, it) } }
+                }
+                else -> {
+                    if (engine.snapshot().sequence == null) group(label) { engine.exec("file.newSequence", newSeqParams()) }
+                    runMagnetic(label, { placeAfterAll(listOf(item), atSec) }) { mt, placed -> mt.insert(placed, atSec.toFloat()) }
+                }
+            }
+            refresh()
+            if (ok) {
+                // the playhead after the new clip (as the engine leaves it after an insert)
+                if ((how == SourceEdit.INSERT || how == SourceEdit.OVERWRITE) && m.hasVideo) state.playhead = (atSec + markedLength(m)).toFloat()
+                onDone()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            onMessage(e.message ?: Str.t(R.string.projectcontroller_edit_failed))
+        }
+    }
 
     /**
      * Copy a timeline clip to the source: the same media with the clip's In/Out, so it can
@@ -568,8 +735,36 @@ class ProjectController(
 
     // ------------------------------------------------------------------ EditBackend
 
-    private fun engineTrack(uiTrack: Int): String = when (uiTrack) {
-        0 -> "V3"; 1 -> "V2"; 2 -> "V1"; 3 -> "A1"; 4 -> "A2"; else -> "A3"
+    /** The engine's name for timeline row [uiTrack] (V1, A2 …: the engine counts each kind from 1, as the rows are named). */
+    private fun engineTrack(uiTrack: Int): String = state.tracks.getOrNull(uiTrack)?.name ?: state.tracks.last().name
+
+    override fun addTrack(kind: TrackKind) {
+        scope.launch { editLock.withLock {
+            val q = snapshot.sequence ?: return@launch
+            // video on top of the others (what is above stays above), audio below them
+            val p = if (kind == TrackKind.VIDEO) JSONObject().put("video", 1).put("audio", 0) else JSONObject().put("video", 0).put("audio", 1)
+            if (kind == TrackKind.VIDEO && q.video.size >= se.gendut.klipp.MAX_VIDEO_TRACKS) return@launch
+            if (kind == TrackKind.AUDIO && q.audio.size >= se.gendut.klipp.MAX_AUDIO_TRACKS) return@launch
+            group(Str.t(R.string.projectcontroller_undo_add_track)) {
+                engine.tryExec("sequence.addTracks", p).onFailure { onMessage(friendly(it.message)) }
+            }
+            refresh()
+        } }
+    }
+
+    override fun deleteTrack(row: Int) {
+        val t = state.tracks.getOrNull(row) ?: return
+        scope.launch { editLock.withLock {
+            val q = snapshot.sequence ?: return@launch
+            // only an empty track, named by its id (the rows were read from this snapshot)
+            val snap = (if (t.kind == TrackKind.VIDEO) q.video else q.audio).firstOrNull { it.id == t.id } ?: return@launch
+            if (snap.clips.isNotEmpty() || snap.transitions.isNotEmpty()) return@launch
+            val key = if (t.kind == TrackKind.VIDEO) "video" else "audio"
+            group(Str.t(R.string.projectcontroller_undo_delete_track)) {
+                engine.tryExec("sequence.deleteTracks", JSONObject().put(key, t.id)).onFailure { onMessage(friendly(it.message)) }
+            }
+            refresh()
+        } }
     }
 
     /** An engine command under the lock; the timeline is reread before the next edit gets the lock (never stale state). */
@@ -587,6 +782,30 @@ class ProjectController(
 
     /** Nearest whole frame to [sec], in ticks. */
     private fun frameTicks(sec: Double): Long = FrameTime.ticks(sec, snapshot.fps)
+
+    /** The edges of every clip but [id] (s, as the engine reported them). */
+    private fun edgesBut(all: List<ClipSnap>, id: Long): List<Double> = all.filter { it.id != id }.flatMap { listOf(it.start, it.start + it.duration) }
+
+    /**
+     * The tick for an edited edge at [sec]: exactly on another clip's edge when it lies within a millisecond of one
+     * (the edge it was snapped to), else on the nearest frame. A clip from a phone often ends between two of the
+     * project's frames: a title snapped to its end ended at the next frame, over the first frame of the next clip.
+     */
+    private fun editTicks(sec: Double, edges: List<Double>): Long {
+        val e = edges.minByOrNull { abs(it - sec) }
+        return if (e != null && abs(e - sec) < 1e-3) exactTicks(e) else frameTicks(sec)
+    }
+
+    /** Where a moved clip of [duration] s starts: its start or its end exactly on another clip's edge when snapped to one. */
+    private fun moveTicks(start: Double, duration: Double?, edges: List<Double>): Long {
+        val s = edges.minByOrNull { abs(it - start) }
+        if (s != null && abs(s - start) < 1e-3) return exactTicks(s)
+        if (duration != null) {
+            val e = edges.minByOrNull { abs(it - (start + duration)) }
+            if (e != null && abs(e - (start + duration)) < 1e-3) return exactTicks(e) - Math.round(duration * TICKS_PER_SECOND)
+        }
+        return frameTicks(start)
+    }
 
     /** The engine's exact tick for a time it reported itself (seconds as f64 – round-trips exactly). */
     private fun exactTicks(sec: Double): Long = Math.round(sec * TICKS_PER_SECOND)
@@ -634,7 +853,7 @@ class ProjectController(
 
     private fun friendly(m: String?): String = when {
         m == null -> Str.t(R.string.projectcontroller_generic_failed)
-        m.contains("sync", true) && m.contains("lock", true) -> Str.t(R.string.projectcontroller_sync_lock_blocks_ripple)
+        syncBlocked(m) -> Str.t(R.string.projectcontroller_sync_lock_blocks_ripple)
         m.contains("locked", true) -> Str.t(R.string.projectcontroller_track_locked)
         else -> m
     }
@@ -663,7 +882,7 @@ class ProjectController(
             var delta = if (c != null) frameTicks(c.start + c.duration + dl) - exactTicks(c.start + c.duration) else frameTicks(dl)
             // …or past the file's end (according to Media3, same as the player)
             if (c != null && c.text == null) {
-                val len = MediaProbe.length(uris[c.item], snapshot.media.firstOrNull { it.id == c.item }?.duration)
+                val len = MediaProbe.length(uriOf(c.item), snapshot.media.firstOrNull { it.id == c.item }?.duration)
                 if (len != null) {
                     val sp = abs(c.speed).coerceAtLeast(1e-6)
                     val maxDelta = exactTicks((len - (c.sourceIn + c.duration * sp)) / sp)
@@ -672,7 +891,36 @@ class ProjectController(
             }
             p.put("edge", "out").put("delta", delta)
         }
+        // a ripple trim on tracks: the captions after the clip go along, in the same step (the magnetic timeline's own
+        // edits move them themselves)
+        if (ripple && !state.magnetic && c != null) {
+            scope.launch { editLock.withLock {
+                group(Str.t(R.string.projectcontroller_undo_trim)) {
+                    engine.tryExec("timeline.trim", p).onFailure { onMessage(friendly(it.message)) }
+                    rippleCaptions(old.id, c.start + c.duration)
+                    sweepSlivers()
+                }
+                refresh()
+            } }
+            return
+        }
         runEdit("timeline.trim", p, Str.t(R.string.projectcontroller_undo_trim))
+    }
+
+    /**
+     * After a ripple edit on tracks that moved the end of clip [id] from [oldEnd] (s): the captions from there on move by
+     * as much – they are sync-locked as the engine's ripple delete has them (it moved them, a ripple trim or a speed
+     * change didn't, so the captions fell out of step with the speech after the clip). The caller holds [editLock].
+     */
+    private suspend fun rippleCaptions(id: Long, oldEnd: Double) {
+        val q = engine.snapshot().sequence ?: return
+        val c = (q.video + q.audio).flatMap { it.clips }.firstOrNull { it.id == id } ?: return
+        val f = Math.round((c.start + c.duration - oldEnd) * snapshot.fps)
+        if (f == 0L) return
+        val ids = (q.captions + q.hiddenCaptions).filter { it.start >= oldEnd - 1e-3 }.map { it.id }
+        if (ids.isEmpty()) return
+        engine.tryExec("captions.move", JSONObject().put("captions", JSONArray(ids)).put("deltaFrames", f))
+            .onFailure { se.gendut.klipp.CrashReport.note("ripple: captions not moved: ${it.message}") }
     }
 
     /** Clips created by a new edit (the color page forgets an old grade on the same id). */
@@ -695,8 +943,30 @@ class ProjectController(
     override fun freezeFrame(id: Long, at: Float, seconds: Float) {
         scope.launch { editLock.withLock {
             val before = (snapshot.sequence?.let { q -> q.video + q.audio }?.flatMap { it.clips }?.map { it.id } ?: emptyList()).toSet()
-            engine.tryExec("clip.insertFrameHoldSegment", JSONObject().put("clip", id).put("time", frameTicks(at.toDouble())).put("seconds", seconds.toDouble()))
-                .onFailure { onMessage(Str.t(R.string.projectcontroller_freeze_failed, friendly(it.message))) }
+            // magnetic: what follows the freeze frame on the storyline moves on with what hangs on it
+            val pre = if (state.magnetic) magNow() else null
+            // (the storyline's growth: the end of the clip's own track – the sequence's end can be a connected clip's)
+            fun trackEnd(q: SequenceSnap?): Double = q?.let { (it.video + it.audio).firstOrNull { t -> t.clips.any { c -> c.id == id } } }
+                ?.clips?.maxOfOrNull { it.start + it.duration } ?: 0.0
+            val q0 = engine.snapshot().sequence
+            val track = q0?.let { (it.video + it.audio).firstOrNull { t -> t.clips.any { c -> c.id == id } }?.id }
+            val len0 = trackEnd(q0)
+            group(Str.t(R.string.app_freeze), on = pre != null) {
+                engine.tryExec("clip.insertFrameHoldSegment", JSONObject().put("clip", id).put("time", frameTicks(at.toDouble())).put("seconds", seconds.toDouble()))
+                    .onFailure { onMessage(Str.t(R.string.projectcontroller_freeze_failed, friendly(it.message))) }
+                if (pre != null && pre.isPrimary(id)) {
+                    // the engine also cuts the clips on the other (sync-locked) tracks at the freeze frame: on the magnetic
+                    // timeline the connected clips are not cut – the pieces it made go, and the plan puts each back whole
+                    val storyTracks = q0?.let { q -> (q.video + q.audio).filter { t -> t.clips.any { it.id in pre.primary } }.map { it.id } }.orEmpty().toSet()
+                    val cutOff = engine.snapshot().sequence?.let { q -> (q.video + q.audio).filter { it.id !in storyTracks }.flatMap { it.clips } }.orEmpty()
+                        .map { it.id }.filter { it !in before }
+                    if (cutOff.isNotEmpty()) engine.tryExec("edit.clear", JSONObject().put("clips", JSONArray(cutOff)))
+                    val q1 = engine.snapshot().sequence
+                    val end1 = q1?.let { (it.video + it.audio).firstOrNull { t -> t.id == track } }?.clips?.maxOfOrNull { it.start + it.duration } ?: len0
+                    val grown = end1 - len0
+                    followStoryline(pre.openAt(at, grown.toFloat()), pre.primary)
+                }
+            }
             refresh()
             // the freeze frame and the clip's second half get the clip's grade (like a split)
             val after = snapshot.sequence?.let { q -> q.video + q.audio }?.flatMap { it.clips }?.map { it.id }.orEmpty()
@@ -743,9 +1013,33 @@ class ProjectController(
         } }
     }
 
-    override fun remove(id: Long, ripple: Boolean) {
-        run(if (ripple) "edit.rippleDelete" else "edit.clear", JSONObject().put("clips", JSONArray().put(id)))
+    override fun remove(id: Long, ripple: Boolean) { delete(listOf(id), ripple) }
+
+    /**
+     * Delete clips. A ripple that a sync-locked track blocks (the sound of a clip whose picture stays – a file's second
+     * audio stream, say – has its picture "in the way") deletes them anyway and leaves the gap: refusing left the clips
+     * where they were. Only when something after them on their tracks stays put (a gap that would have closed) is
+     * there a word about it – the sound of a picture that stays leaves just silence under the picture.
+     */
+    private fun delete(ids: List<Long>, ripple: Boolean) = scope.launch {
+        editLock.withLock {
+            val p = JSONObject().put("clips", JSONArray().apply { ids.forEach { put(it) } })
+            if (!ripple) engine.tryExec("edit.clear", p).onFailure { onMessage(friendly(it.message)) }
+            else engine.tryExec("edit.rippleDelete", p).onFailure { e ->
+                if (!syncBlocked(e.message)) { onMessage(friendly(e.message)); return@onFailure }
+                val q = snapshot.sequence
+                val holeLeft = q != null && (q.video + q.audio).any { t ->
+                    val gone = t.clips.filter { it.id in ids }
+                    gone.isNotEmpty() && t.clips.any { c -> c.id !in ids && gone.any { g -> c.start >= g.start + g.duration - 1e-3 } }
+                }
+                engine.tryExec("edit.clear", p).onSuccess { if (holeLeft) onMessage(Str.t(R.string.projectcontroller_gap_left_sync)) }
+                    .onFailure { onMessage(friendly(it.message)) }
+            }
+            refresh()
+        }
     }
+
+    private fun syncBlocked(m: String?) = m != null && m.contains("sync", true) && m.contains("lock", true)
 
     override fun moveMany(moves: List<Triple<Clip, Float, Int>>, insert: Boolean) {
         val arr = JSONArray()
@@ -783,11 +1077,7 @@ class ProjectController(
         } }
     }
 
-    override fun removeMany(ids: List<Long>, ripple: Boolean) {
-        val arr = JSONArray()
-        ids.forEach { arr.put(it) }
-        run(if (ripple) "edit.rippleDelete" else "edit.clear", JSONObject().put("clips", arr))
-    }
+    override fun removeMany(ids: List<Long>, ripple: Boolean) { delete(ids, ripple) }
 
     override fun razorTracks(at: Float, tracks: List<Int>) {
         scope.launch {
@@ -860,6 +1150,289 @@ class ProjectController(
             Str.t(R.string.projectcontroller_undo_label))
     }
 
+    // ------------------------------------------------------------------ magnetic timeline
+
+    override fun magnetic(label: String, plan: (se.gendut.klipp.MagTimeline) -> se.gendut.klipp.MPlan?) {
+        scope.launch { editLock.withLock { runMagnetic(label, { emptyList() }) { m, _ -> plan(m) }; refresh() } }
+    }
+
+    /** The transitions between clips of [s] (for the magnetic model: connected clips joined by one move together). */
+    private fun transitionsOf(s: Snapshot): List<se.gendut.klipp.UiTransition> = s.sequence?.let { q -> q.video + q.audio }.orEmpty()
+        .flatMap { t -> t.transitions.map { x -> se.gendut.klipp.UiTransition(x.id, 0, x.start.toFloat(), x.end.toFloat(), from = x.from, to = x.to) } }
+
+    /**
+     * A magnetic edit under the lock, as one undo step: [place] first puts new clips on the timeline (their V1 clips'
+     * ids go to [plan]), then the plan is made from the engine's timeline and carried out. A step the engine refuses
+     * takes the whole edit back. True if something changed. The caller holds [editLock] and refreshes afterwards.
+     */
+    private suspend fun runMagnetic(
+        label: String,
+        place: suspend () -> List<Long>,
+        plan: (se.gendut.klipp.MagTimeline, List<Long>) -> se.gendut.klipp.MPlan?,
+    ): Boolean {
+        val top = runCatching { engine.snapshot().undoIds.lastOrNull() }.getOrNull()
+        var err: String? = null
+        var any = false
+        group(label) {
+            val placed = place()
+            any = placed.isNotEmpty()
+            val snap = engine.snapshot()
+            val rows = rowsOf(snap)
+            val mt = se.gendut.klipp.magTimelineOf(toUi(snap, rows), rows, transitionsOf(snap), state.magSide, captionsOf(snap))
+            val p = plan(mt, placed)
+            if (p != null) {
+                any = true
+                err = try { carryOut(p) } catch (e: CancellationException) { throw e } catch (e: Exception) { e.message ?: Str.t(R.string.projectcontroller_edit_failed) }
+            }
+        }
+        val failed = err
+        if (failed != null) {
+            // half an edit is worse than none: back to before it (only if the group made a step)
+            if (runCatching { engine.snapshot().undoIds.lastOrNull() }.getOrNull() != top) {
+                engine.tryExec("edit.undo", JSONObject())
+                engine.tryExec("klipp.clearRedo", JSONObject())
+            }
+            se.gendut.klipp.CrashReport.note("magnetic edit failed: $failed")
+            onMessage(friendly(failed))
+            return false
+        }
+        return any
+    }
+
+    /** The captions of [s] (shown and hidden): they hang on the storyline as connected clips do. */
+    private fun captionsOf(s: Snapshot): List<se.gendut.klipp.UiCaption> = s.sequence?.let { q ->
+        (q.captions + q.hiddenCaptions).map { se.gendut.klipp.UiCaption(it.id, it.start.toFloat(), it.end.toFloat(), it.text, it.track) }
+    }.orEmpty()
+
+    /**
+     * Transitions between two clips that the edit's steps dropped (one of the clips moved for a moment, or for good)
+     * while the clips still meet: put back, at the same place on the cut and as long as before.
+     */
+    private suspend fun restoreTransitions(before: SequenceSnap) {
+        val now = engine.snapshot().sequence ?: return
+        val half = 0.5 / snapshot.fps.coerceAtLeast(1.0)
+        // (put back where the two clips still meet, but the engine refused it – too little footage past the edit point now)
+        var lost = 0
+        for ((audio, tracks) in listOf(false to before.video, true to before.audio)) for (t in tracks) for (x in t.transitions) {
+            val from = x.from ?: continue
+            val to = x.to ?: continue
+            val nowTracks = if (audio) now.audio else now.video
+            val tr = nowTracks.firstOrNull { nt -> nt.clips.any { it.id == from } && nt.clips.any { it.id == to } } ?: continue
+            if (tr.transitions.any { it.from == from && it.to == to }) continue
+            val l = tr.clips.first { it.id == from }
+            val r = tr.clips.first { it.id == to }
+            if (abs(l.start + l.duration - r.start) > half) continue
+            val cutBefore = t.clips.firstOrNull { it.id == to }?.start ?: continue
+            val frames = Math.round(x.duration * snapshot.fps).toInt().coerceAtLeast(1)
+            val ok = engine.tryExec(if (audio) "sequence.applyAudioTransition" else "sequence.applyVideoTransition",
+                JSONObject().put("clip", to).put("effect", x.effect).put("frames", frames).put("edge", "in").put("reverse", x.reverse)).isSuccess
+            if (!ok) { se.gendut.klipp.CrashReport.note("magnetic: transition $from|$to not put back"); lost++; continue }
+            val back = engine.snapshot().sequence?.let { q -> (if (audio) q.audio else q.video).flatMap { it.transitions } }?.firstOrNull { it.from == from && it.to == to } ?: continue
+            val start = r.start + (x.start - cutBefore)
+            if (abs(back.start - start) > 1e-4 || abs(back.duration - x.duration) > 1e-4) {
+                engine.tryExec("sequence.setTransition", JSONObject().put("transition", back.id).put("start", secToTicks(start)).put("duration", secToTicks(x.duration)))
+            }
+        }
+        if (lost > 0) onMessage(Str.t(R.string.magnetic_transition_not_kept))
+    }
+
+    /** The captions the plan moves or takes away (best effort: a caption that cannot go is noted, the edit stands). */
+    private suspend fun moveCaptions(p: se.gendut.klipp.MPlan) {
+        if (p.captionsRemoved.isNotEmpty()) engine.tryExec("captions.delete", JSONObject().put("captions", JSONArray(p.captionsRemoved.toList())))
+            .onFailure { se.gendut.klipp.CrashReport.note("magnetic: captions not deleted: ${it.message}") }
+        if (p.captionShift.isEmpty()) return
+        val q = engine.snapshot().sequence ?: return
+        val fps = snapshot.fps.takeIf { it > 0.0 } ?: return
+        val caps = (q.captions + q.hiddenCaptions).associateBy { it.id }
+        val moves = p.captionShift.entries.mapNotNull { (id, d) -> caps[id]?.let { c -> Triple(c, frames(d), Math.round(c.start * fps)) } }.filter { it.second != 0L }
+        if (moves.isEmpty()) return
+        // Each caption to its place by its times: the engine's move stops a caption at its neighbour on the track, so
+        // captions changing order (one going on past another going back – a clip moved back before the clips after a
+        // freeze frame) stayed where they were. First all of them out of the way, past the film's end and every
+        // caption, then each to its place: none meets one still to go.
+        val park = Math.round((maxOf(q.duration, (q.captions + q.hiddenCaptions).maxOfOrNull { it.end } ?: 0.0) + 100.0) * fps)
+        val lens = moves.associate { (c, _, f0) -> c.id to (Math.round(c.end * fps) - f0).coerceAtLeast(1L) }
+        var at = park
+        for ((c, _, _) in moves) {
+            engine.tryExec("captions.setTimes", JSONObject().put("caption", c.id).put("startFrame", at).put("endFrame", at + lens.getValue(c.id)))
+                .onFailure { se.gendut.klipp.CrashReport.note("magnetic: caption ${c.id} not set aside: ${it.message}") }
+            at += lens.getValue(c.id) + fps.toLong()
+        }
+        for ((c, f, f0) in moves) {
+            val to = (f0 + f).coerceAtLeast(0L)
+            engine.tryExec("captions.setTimes", JSONObject().put("caption", c.id).put("startFrame", to).put("endFrame", to + lens.getValue(c.id)))
+                .onFailure {
+                    se.gendut.klipp.CrashReport.note("magnetic: caption ${c.id} not moved: ${it.message}")
+                    // (back where it was rather than left past the end)
+                    engine.tryExec("captions.setTimes", JSONObject().put("caption", c.id).put("startFrame", f0).put("endFrame", f0 + lens.getValue(c.id)))
+                }
+        }
+    }
+
+    /** The engine's name of the lane ([video], [level]): V1, A2 … */
+    private fun laneName(video: Boolean, level: Int) = (if (video) "V" else "A") + (level + 1)
+
+    private fun Result<JSONObject>.complaint(): String? = exceptionOrNull()?.let { it.message ?: Str.t(R.string.projectcontroller_edit_failed) }
+
+    /**
+     * Carry out a magnetic plan (inside the edit's undo group): the tracks it needs, the cuts (pieces), what goes, then
+     * the shorter edges, one move of everything that changes place and the longer edges (see [se.gendut.klipp.magSteps]).
+     * Returns the engine's complaint, or null.
+     */
+    private suspend fun carryOut(p: se.gendut.klipp.MPlan): String? {
+        val q0 = engine.snapshot().sequence ?: return null
+        carryOutClips(p, q0)?.let { return it }
+        restoreTransitions(q0)
+        carryTransitions(p)
+        moveCaptions(p)
+        return null
+    }
+
+    /**
+     * The selected transitions that go with the dragged clips (see [se.gendut.klipp.carryTargets]): put on the dragged
+     * clips' new cuts, as long as before and at the same place on the cut. One with too little footage there for it is
+     * left out and said. The selection then holds them (and those [restoreTransitions] put back) by their new ids.
+     */
+    private suspend fun carryTransitions(p: se.gendut.klipp.MPlan) {
+        if (p.carry.isEmpty()) return
+        val q = engine.snapshot().sequence ?: return
+        val fps = snapshot.fps.coerceAtLeast(1.0)
+        val spans = (q.video + q.audio).flatMap { t -> t.clips.map { se.gendut.klipp.TrackSpan(it.id, t.id, it.start, it.start + it.duration) } }
+        val have = (q.video + q.audio).flatMap { it.transitions }.map { it.from to it.to }.toSet()
+        val targets = se.gendut.klipp.carryTargets(p.carry, p.dragged, spans, 0.5 / fps)
+        var lost = 0
+        for ((l, r, x) in targets) {
+            if ((l to r) in have) continue
+            val frames = Math.round(x.duration * fps).toInt().coerceAtLeast(1)
+            val ok = engine.tryExec(if (x.audio) "sequence.applyAudioTransition" else "sequence.applyVideoTransition",
+                JSONObject().put("clip", r).put("effect", x.effect).put("frames", frames).put("edge", "in").put("reverse", x.reverse)).isSuccess
+            if (!ok) { lost++; se.gendut.klipp.CrashReport.note("magnetic: transition not carried to $l|$r"); continue }
+            val now = engine.snapshot().sequence ?: continue
+            val back = (if (x.audio) now.audio else now.video).flatMap { it.transitions }.firstOrNull { it.from == l && it.to == r } ?: continue
+            val cut = (now.video + now.audio).flatMap { it.clips }.firstOrNull { it.id == r }?.start ?: continue
+            val start = cut + x.offset
+            if (abs(back.start - start) > 1e-4 || abs(back.duration - x.duration) > 1e-4) {
+                engine.tryExec("sequence.setTransition", JSONObject().put("transition", back.id).put("start", secToTicks(start)).put("duration", secToTicks(x.duration.toDouble())))
+            }
+        }
+        if (lost > 0) onMessage(Str.t(R.string.magnetic_transition_not_carried))
+        val wanted = targets.map { it.first to it.second }.toSet() + p.carry.filter { it.from in p.dragged && it.to in p.dragged }.map { it.from to it.to }
+        val ids = engine.snapshot().sequence?.let { s -> (s.video + s.audio).flatMap { it.transitions }.filter { (it.from to it.to) in wanted }.map { it.id } }.orEmpty()
+        state.multiTransitions = ids.toSet()
+    }
+
+    /** The clips' part of [carryOut]. */
+    private suspend fun carryOutClips(p: se.gendut.klipp.MPlan, q0: SequenceSnap): String? {
+        val addV = (p.videoLanes - q0.video.size).coerceAtLeast(0)
+        val addA = (p.audioLanes - q0.audio.size).coerceAtLeast(0)
+        if (addV > 0 || addA > 0) engine.tryExec("sequence.addTracks", JSONObject().put("video", addV).put("audio", addA)).complaint()?.let { return it }
+        // the pieces: each clip cut from its latest time back (the clip itself keeps the part before each cut)
+        val ids = HashMap<Long, Long>()
+        if (p.pieces.isNotEmpty()) {
+            val q = engine.snapshot().sequence ?: return null
+            val tracks = q.video + q.audio
+            val before = tracks.flatMap { t -> t.clips.map { it.id } }.toSet()
+            fun trackOf(clip: Long) = tracks.firstOrNull { t -> t.clips.any { it.id == clip } }
+            for ((from, list) in p.pieces.groupBy { it.from }) {
+                val t = trackOf(from) ?: return Str.t(R.string.projectcontroller_edit_failed)
+                for (pc in list.sortedByDescending { it.at }) {
+                    engine.tryExec("timeline.razor", JSONObject().put("time", frameTicks(pc.at.toDouble())).put("track", t.id)).complaint()?.let { return it }
+                }
+            }
+            // a picture and its sound cut at the same time stay linked
+            for (at in p.pieces.map { it.at }.distinct()) relinkTails(q, before, at.toDouble())
+            val now = engine.snapshot().sequence ?: return null
+            val half = 0.5 / snapshot.fps.coerceAtLeast(1.0)
+            for (pc in p.pieces) {
+                val tid = trackOf(pc.from)?.id
+                val c = (now.video + now.audio).firstOrNull { it.id == tid }?.clips?.firstOrNull { it.id !in before && abs(it.start - pc.at) < half }
+                    ?: return Str.t(R.string.projectcontroller_edit_failed)
+                ids[pc.id] = c.id
+            }
+        }
+        val existing = engine.snapshot().sequence?.let { q -> (q.video + q.audio).flatMap { t -> t.clips.map { it.id } } }.orEmpty().toSet()
+        val gone = p.removed.filter { it in existing }
+        if (gone.isNotEmpty()) engine.tryExec("edit.clear", JSONObject().put("clips", JSONArray(gone))).complaint()?.let { return it }
+        val snap = engine.snapshot()
+        val rows = rowsOf(snap)
+        val steps = se.gendut.klipp.magSteps(p, toUi(snap, rows).associate { it.id to it.toMClip(rows) }, ids)
+        for (t in steps.shrink) trimEdge(t)?.let { return it }
+        if (steps.moves.isNotEmpty()) {
+            val arr = JSONArray()
+            val all = snap.sequence?.let { q -> (q.video + q.audio).flatMap { it.clips } }.orEmpty()
+            for (m in steps.moves) {
+                val c = all.firstOrNull { it.id == m.id }
+                val at = moveTicks(m.start.toDouble(), c?.duration, edgesBut(all, m.id))
+                arr.put(JSONObject().put("clip", m.id).put("track", laneName(m.video, m.level)).put("time", at))
+            }
+            engine.tryExec("timeline.move", JSONObject().put("moves", arr).put("insert", false).put("linked", false)).complaint()?.let { return it }
+        }
+        for (t in steps.extend) trimEdge(t)?.let { return it }
+        sweepSlivers()
+        return null
+    }
+
+    /** One edge of one clip (not its linked partners), to whole frames from the engine's exact edge. */
+    private suspend fun trimEdge(t: se.gendut.klipp.MagTrim): String? {
+        val all = engine.snapshot().sequence?.let { q -> (q.video + q.audio).flatMap { it.clips } }.orEmpty()
+        val c = all.firstOrNull { it.id == t.id } ?: return null
+        val edge = if (t.inEdge) c.start else c.start + c.duration
+        val delta = editTicks(edge + t.delta, edgesBut(all, t.id)) - exactTicks(edge)
+        if (delta == 0L) return null
+        return engine.tryExec("timeline.trim", JSONObject().put("clip", t.id).put("edge", if (t.inEdge) "in" else "out").put("mode", "regular").put("delta", delta).put("linked", false))
+            .complaint()
+    }
+
+    /** The marked part of item [m] (or all of it), in seconds. */
+    private fun markedLength(m: MediaInfo): Double {
+        val frame = 1.0 / (if (m.fps > 1) m.fps else snapshot.fps.coerceAtLeast(1.0))
+        val a = m.markIn ?: 0.0
+        val b = m.markOut?.let { it + frame } ?: m.duration
+        return (b - a).coerceAtLeast(frame)
+    }
+
+    /**
+     * New media placed after everything (V1 and A1 are free there), to be moved into the storyline by the plan; the
+     * sound-only items are connected at [connectAt] instead. Returns the V1 clips placed, in order. Inside a group.
+     */
+    private suspend fun placeAfterAll(items: List<Long>, connectAt: Double): List<Long> {
+        val out = ArrayList<Long>()
+        for (id in items) {
+            val snap = engine.snapshot()
+            val q = snap.sequence ?: continue
+            val m = snap.media.firstOrNull { it.id == id } ?: continue
+            if (!m.hasVideo) { placeConnected(id, connectAt); continue }
+            val end = (q.video + q.audio).flatMap { it.clips }.maxOfOrNull { it.start + it.duration } ?: 0.0
+            val p = JSONObject().put("item", id).put("track", "V1").put("time", frameTicks(end)).put("insert", false)
+            if (m.hasAudio) p.put("audioTrack", "A1")
+            val r = engine.tryExec("timeline.place", p).getOrNull() ?: continue
+            val placed = r.optJSONArray("clips")?.let { a -> (0 until a.length()).map { a.getLong(it) } }.orEmpty()
+            val v1 = engine.snapshot().sequence?.video?.firstOrNull()?.clips?.firstOrNull { it.id in placed }?.id ?: continue
+            out += v1
+        }
+        return out
+    }
+
+    /** Item [item] as a connected clip at [at]: on the first free track above V1 (its sound below A1), new tracks if need be. */
+    private suspend fun placeConnected(item: Long, at: Double): Boolean {
+        val snap = engine.snapshot()
+        val m = snap.media.firstOrNull { it.id == item } ?: return false
+        val q = snap.sequence ?: return false
+        val rows = rowsOf(snap)
+        val mt = se.gendut.klipp.magTimelineOf(toUi(snap, rows), rows, transitionsOf(snap), state.magSide)
+        val len = markedLength(m).toFloat()
+        val vl = if (m.hasVideo) mt.connectLevel(true, at.toFloat(), len) else null
+        val al = if (m.hasAudio) mt.connectLevel(false, at.toFloat(), len) else null
+        if ((m.hasVideo && vl == null) || (m.hasAudio && al == null)) { onMessage(Str.t(R.string.magnetic_no_free_track)); return false }
+        val addV = ((vl ?: 0) + 1 - q.video.size).coerceAtLeast(0)
+        val addA = ((al ?: 0) + 1 - q.audio.size).coerceAtLeast(0)
+        if (addV > 0 || addA > 0) engine.tryExec("sequence.addTracks", JSONObject().put("video", addV).put("audio", addA)).complaint()?.let { onMessage(friendly(it)); return false }
+        val p = JSONObject().put("item", item).put("time", frameTicks(at)).put("insert", false)
+        if (vl != null) p.put("track", laneName(true, vl)) else p.put("video", false)
+        if (al != null) p.put("audioTrack", laneName(false, al)) else p.put("audio", false)
+        return engine.tryExec("timeline.place", p).complaint()?.let { onMessage(friendly(it)); false } ?: true
+    }
+
     override fun undo() = run("edit.undo", JSONObject()).let { }
     override fun redo() = run("edit.redo", JSONObject()).let { }
     override fun clearRedo() = run("klipp.clearRedo", JSONObject()).let { }
@@ -899,7 +1472,10 @@ class ProjectController(
         // (no sequence yet, e.g. a new project: not the previous project's line)
         state.subtitle = snap.sequence?.let { q -> "${q.width}×${q.height} · ${"%.2f".format(snap.fps).trimEnd('0').trimEnd('.', ',')}p · ${Str.p(R.plurals.projectcontroller_media_count, snap.media.size, snap.media.size)}" }
             ?: if (snap.media.isEmpty()) Str.t(R.string.mainactivity_no_media_yet) else Str.p(R.plurals.projectcontroller_media_count, snap.media.size, snap.media.size)
-        state.applyEngine(toUi(snap), snap.undoIds, snap.redoIds, snap.editSerial)
+        // the rows first (a track added or deleted moves the rows below), then the clips on them
+        val rows = rowsOf(snap)
+        state.setTrackRows(rows)
+        state.applyEngine(toUi(snap, rows), snap.undoIds, snap.redoIds, snap.editSerial)
         state.linkedSelection = snap.linkedSelection
         // From Klipp 0.22.0 by Flabbjaxaren (fc8d8f4):
         // an edit or an undo that shortens the film leaves no playhead after its end: it stayed there (a black picture),
@@ -910,16 +1486,16 @@ class ProjectController(
         }
         snap.sequence?.let { q ->
             state.markers = q.markers.map { it.time.toFloat() }
-            q.video.indexOfFirst { it.id == q.videoTarget }.takeIf { it in 0..2 }?.let { state.targetVideo = 2 - it }
-            q.audio.indexOfFirst { it.id == q.audioTarget }.takeIf { it in 0..2 }?.let { state.targetAudio = 3 + it }
+            q.video.indexOfFirst { it.id == q.videoTarget }.takeIf { it >= 0 }?.let { state.targetVideo = rows.videoRow(it) }
+            q.audio.indexOfFirst { it.id == q.audioTarget }.takeIf { it >= 0 }?.let { state.targetAudio = rows.audioRow(it) }
             fun uiOf(t: TrackSnap, track: Int) = t.transitions.map { x ->
                 val anchor = when { x.from == null -> -1; x.to == null -> 1; else -> 0 }
                 val cut = t.clips.firstOrNull { it.id == x.to }?.start ?: ((x.start + x.end) / 2)
                 se.gendut.klipp.UiTransition(x.id, track, x.start.toFloat(), x.end.toFloat(), anchor, cut.toFloat(), x.effect, x.reverse, x.from, x.to)
             }
-            // video: V1 = 2, V2 = 1, V3 = 0; audio: A1 = 3 …
+            // on the rows: video from the top (V1 lowest), audio from A1
             val selectedWas = state.transitions.firstOrNull { it.id == state.selectedTransition }
-            state.transitions = q.video.take(3).flatMapIndexed { k, t -> uiOf(t, 2 - k) } + q.audio.take(3).flatMapIndexed { k, t -> uiOf(t, 3 + k) }
+            state.transitions = q.video.flatMapIndexed { k, t -> uiOf(t, rows.videoRow(k)) } + q.audio.flatMapIndexed { k, t -> uiOf(t, rows.audioRow(k)) }
             // a selected transition that is gone: if another one is in its place now (a change of type or direction removes
             // it and adds a new one), that one is selected – its card stays open
             if (state.selectedTransition != null && state.transitions.none { it.id == state.selectedTransition }) {
@@ -931,11 +1507,15 @@ class ProjectController(
             state.hasCaptionLane = q.captionTracks.isNotEmpty()
             state.captionsOn = q.captionTracks.isEmpty() || q.captionTracks.any { it.enabled }
             if (state.selectedCaption != null && state.captions.none { it.id == state.selectedCaption }) { state.selectedCaption = null; state.editingCaption = false }
-            state.trackStates = List(TRACKS.size) { i ->
-                val t = if (i <= 2) q.video.getOrNull(2 - i) else q.audio.getOrNull(i - 3)
-                if (t == null) se.gendut.klipp.TrackState() else se.gendut.klipp.TrackState(t.locked, t.enabled, t.muted, t.solo, t.syncLock)
+            state.trackStates = rows.map { r ->
+                val t = (if (r.kind == TrackKind.VIDEO) q.video else q.audio).firstOrNull { it.id == r.id }
+                if (t == null) se.gendut.klipp.TrackState() else se.gendut.klipp.TrackState(t.locked, t.enabled, t.muted, t.solo, t.syncLock, t.afx)
             }
-            state.trackVolKf = q.audio.take(3).map { t -> if (t.autoMode == "Off") emptyList() else t.volKf.map { it.first.toFloat() to it.second.toFloat() } }
+            // what simple mode shows as badges on the clips (keyframes, sound effects, opacity)
+            state.clipExtras = (q.video + q.audio).flatMap { it.clips }.associate { c ->
+                c.id to se.gendut.klipp.ClipExtras(c.kf.filterValues { it.isNotEmpty() }.keys, c.afx, c.opacity.toFloat())
+            }
+            state.trackVolKf = q.audio.map { t -> if (t.autoMode == "Off") emptyList() else t.volKf.map { it.first.toFloat() to it.second.toFloat() } }
             state.clipLevels = q.audio.flatMap { it.clips }.associate { c ->
                 c.id to se.gendut.klipp.ClipLevel(c.levelDb.toFloat(), c.kf[KfKeys.LEVEL]?.map { se.gendut.klipp.UiKf(it.t.toFloat(), it.mt, it.interp, it.v, it.inInf, it.outInf) }.orEmpty())
             }
@@ -943,13 +1523,22 @@ class ProjectController(
         revision++
         scheduleSave()
         // the sources' sizes (the film's reference, see SourceSizes) – before the players are built from this snapshot
-        SourceSizes.remember(snap.media.mapNotNull { m -> uris[m.id]?.let { it to m } })
+        SourceSizes.remember(snap.media.mapNotNull { m -> uriOf(m.id)?.let { it to m } })
+        // ProRes sources are converted into files the phone can decode (everything below then reads those)
+        runCatching { ProRes.ensure(context, snap.media.filter { !it.offline }.mapNotNull { m -> uris[m.id]?.let { it to m } }) }
         // heavy files (4K, high frame rate, HDR) get proxy files in the background
-        runCatching { Proxies.ensure(context, snap.media.mapNotNull { m -> uris[m.id]?.let { it to m } }) }
-        // Klipp Lab: MotionCam quick develops get their full develop in the background
+        runCatching { Proxies.ensure(context, snap.media.mapNotNull { m -> uriOf(m.id)?.let { it to m } }) }
+        // MotionCam quick develops get their full develop in the background; the develops' log is the suggested input
+        // of a new OpenDRT or film node (CameraLog)
         runCatching { McrawStore17u.finishDrafts(context, snap.media.mapNotNull { m -> uris[m.id] }) }
-        scope.launch { runCatching { Perf.prefetchHdr(context, snap.media.filter { it.hasVideo }.mapNotNull { uris[it.id] }) } }
+        scope.launch { runCatching { Perf.prefetchHdr(context, snap.media.filter { it.hasVideo }.mapNotNull { uriOf(it.id) }) } }
         probeMedia(snap)
+    }
+
+    /** The timeline's rows for the snapshot's sequence: all its tracks (a new project's 3 + 3 without one). */
+    private fun rowsOf(s: Snapshot): List<TrackDef> {
+        val q = s.sequence ?: return se.gendut.klipp.DEFAULT_TRACKS
+        return trackRows(q.video.size, q.audio.size, q.video.map { it.id }, q.audio.map { it.id })
     }
 
     /**
@@ -961,9 +1550,10 @@ class ProjectController(
         state.transitions = emptyList(); state.selectedTransition = null
         state.captions = emptyList(); state.hasCaptionLane = false; state.captionsOn = true
         state.selectedCaption = null; state.editingCaption = false
-        state.trackStates = List(TRACKS.size) { se.gendut.klipp.TrackState() }
-        state.trackVolKf = emptyList(); state.clipLevels = emptyMap()
-        state.targetVideo = 2; state.targetAudio = 3
+        state.setTrackRows(se.gendut.klipp.DEFAULT_TRACKS)
+        state.trackStates = List(se.gendut.klipp.DEFAULT_TRACKS.size) { se.gendut.klipp.TrackState() }
+        state.trackVolKf = emptyList(); state.clipLevels = emptyMap(); state.clipExtras = emptyMap()
+        state.targetVideo = se.gendut.klipp.DEFAULT_TRACKS.v1Row; state.targetAudio = se.gendut.klipp.DEFAULT_TRACKS.a1Row
     }
 
     /**
@@ -971,7 +1561,7 @@ class ProjectController(
      * are recomputed with them. If the engine's length differs by more than a frame, it's noted (diagnostics).
      */
     private fun probeMedia(snap: Snapshot) {
-        val todo = snap.media.mapNotNull { m -> uris[m.id]?.let { m to it } }
+        val todo = snap.media.mapNotNull { m -> uriOf(m.id)?.let { m to it } }
             .filter { (_, u) -> MediaProbe.cached(u) == null || (Proxies.videoUri(u) != u && MediaProbe.cached(Proxies.videoUri(u)) == null) }
         if (todo.isEmpty()) return
         scope.launch {
@@ -980,6 +1570,8 @@ class ProjectController(
                 for ((m, u) in todo) {
                     val a = MediaProbe.cached(u) == null
                     val info = MediaProbe.probe(context, u)
+                    // its audio streams (a clip of the second, third … plays from a stand-in, see AudioChannels)
+                    if (m.hasAudio && ProRes.audioSlots(u) == null) AudioStreams.probe(context, u)
                     Proxies.videoUri(u).takeIf { it != u }?.let { MediaProbe.probe(context, it) }
                     if (a && info != null) {
                         any = true
@@ -1056,6 +1648,22 @@ class ProjectController(
         projectsRevision++
     }
 
+    /**
+     * Every file address any saved project (or earlier version of one) refers to, and the open project's: what ProRes
+     * intermediates are kept for.
+     */
+    private fun allProjectSources(): Set<String> {
+        val out = HashSet<String>()
+        uris.values.forEach { out += it.toString() }
+        offline.values.forEach { out += it.toString() }
+        // (the earlier versions' side files too – a version restored later finds its intermediates)
+        for (f in projectDir.walk().maxDepth(3).filter { it.isFile && (it.name.endsWith(".media.json") || it.name.endsWith(".media.json.bak")) }) {
+            val a = runCatching { JSONObject(f.readText()).optJSONArray("media") }.getOrNull() ?: continue
+            for (i in 0 until a.length()) a.optJSONObject(i)?.optString("uri")?.takeIf { it.isNotEmpty() }?.let { out += it }
+        }
+        return out
+    }
+
     /** Writes via a temporary file, so an interrupted write never leaves half a file. [bak]: the previous one becomes .bak. */
     private fun writeAtomic(f: File, text: String, bak: Boolean = false) {
         val tmp = File.createTempFile(f.name, ".tmp", f.parentFile)
@@ -1084,7 +1692,7 @@ class ProjectController(
     /** Small image for the projects page: the first frame of the first video clip. */
     private fun writeThumb(id: String, snap: Snapshot, links: Map<Long, Uri>) {
         val c = snap.sequence?.video?.firstOrNull { it.clips.isNotEmpty() }?.clips?.minByOrNull { it.start } ?: return
-        val uri = links[c.item] ?: return
+        val uri = links[c.item]?.let { ProRes.playable(it) } ?: return
         val f = thumbFile(id)
         if (f.exists() && System.currentTimeMillis() - f.lastModified() < 60_000) return
         runCatching {
@@ -1154,10 +1762,14 @@ class ProjectController(
         if (unreachable.isNotEmpty()) {
             engine.tryExec("media.makeOffline", JSONObject().put("items", JSONArray().apply { unreachable.forEach { put(it) } }))
         }
+        // ProRes sources: known before the players are built (they play from their intermediates)
+        probeProRes(uris.values.toList())
         // leftovers (clips shorter than half a frame) from earlier versions are cleaned up
         if (sliverIds().isNotEmpty()) group(Str.t(R.string.projectcontroller_undo_clean_slivers)) { sweepSlivers() }
         refresh()
         state.playhead = snapshot.playhead.toFloat()
+        // intermediates of ProRes sources no project uses any more are deleted (big files)
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { ProRes.sweep(context, allProjectSources()) } }
         onMessage((if (missing == 0) Str.t(R.string.projectcontroller_restored) else Str.p(R.plurals.projectcontroller_restored_missing, missing, missing)) + (sideNote?.let { " ($it)" } ?: ""))
     }
 
@@ -1217,8 +1829,8 @@ class ProjectController(
     private var seqSampleRate = 48_000
     private var seqMono = false
     /**
-     * The frame rate chosen for a new project whose size comes from its first clip (null = the clip's too). Before,
-     * the sequence was only made at the first import, from the clip alone: a project created at 24 fps became 120 with a
+     * The frame rate chosen for a new project whose size comes from its first clip (null = the clip's too). The sequence
+     * is only made at the first import, and it took the clip's rate alone: a project created at 24 fps became 120 with a
      * 120 fps clip.
      */
     private var seqFps: Double? = null
@@ -1461,7 +2073,7 @@ class ProjectController(
         } catch (e: Exception) {
             // a half-written file that this export created is no use: removed (a file that was there before is left)
             if (ours) runCatching { android.provider.DocumentsContract.deleteDocument(context.contentResolver, to) }
-            onMessage(Str.t(R.string.projectcontroller_export_project_failed, e.message.orEmpty()))
+            onMessage(Str.t(R.string.projectcontroller_export_project_failed, if (e is PackageTooLarge) Str.t(R.string.projectcontroller_package_too_large) else e.message.orEmpty()))
         } finally {
             packProgress = null
         }
@@ -1481,7 +2093,7 @@ class ProjectController(
         val media = if (!withMedia) emptyList() else links.map { (item, u) -> ProjectPackage.Media(item, displayName(u)) { context.contentResolver.openInputStream(u) } }
         val size = pf.length() + (if (withMedia) links.sumOf { sizeOf(it.second) } else 0L)
         fun pack(o: java.io.OutputStream) =
-            ProjectPackage.write(o, pf.readBytes(), side, thumbFile(id).takeIf { it.exists() }?.readBytes(), media, se.gendut.klipp.BuildConfigShim.version, progressOf(size))
+            ProjectPackage.write(o, pf.readBytes(), side, thumbFile(id).takeIf { it.exists() }?.readBytes(), media, se.gendut.klipp.BuildConfigShim.version, progress = progressOf(size))
         val written = if (replacing) {
             val tmp = File(context.cacheDir, "package_${System.currentTimeMillis()}.klipp")
             try {
@@ -1557,7 +2169,7 @@ class ProjectController(
         } catch (e: Exception) {
             // only the new file is removed; earlier backups were never opened
             doc?.let { d -> runCatching { android.provider.DocumentsContract.deleteDocument(context.contentResolver, d) } }
-            onMessage(Str.t(R.string.projectcontroller_backup_failed, e.message.orEmpty()))
+            onMessage(Str.t(R.string.projectcontroller_backup_failed, if (e is PackageTooLarge) Str.t(R.string.projectcontroller_package_too_large) else e.message.orEmpty()))
         } finally {
             packProgress = null
         }
@@ -1570,17 +2182,26 @@ class ProjectController(
 
     fun setBackupFolder(tree: Uri) { Backups.setFolder(context, tree); projectsRevision++ }
 
-    /** Reads a package (from [from]) as a new project; its media files are unpacked into the app. */
+    /**
+     * Reads a package (from [from]) as a new project; its media files are unpacked into the app. A failed or cancelled
+     * import removes what it made – a new project id, so nothing that was there before is touched.
+     */
     fun importProject(from: Uri) = scope.launch {
         if (packProgress != null) return@launch
-        val nid = "p" + System.currentTimeMillis()
+        var t = System.currentTimeMillis()
+        while (listOf(File(projectDir, "p$t.fcproj"), File(projectDir, "p$t.media.json"), thumbFile("p$t"), mediaDirOf("p$t")).any { it.exists() }) t++
+        val nid = "p$t"
         val dir = mediaDirOf(nid)
+        fun undo() = runCatching { dir.deleteRecursively(); File(projectDir, "$nid.fcproj").delete(); File(projectDir, "$nid.media.json").delete(); thumbFile(nid).delete() }
         packProgress = 0f
         try {
             val name = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val job = coroutineContext[kotlinx.coroutines.Job]
                 val size = sizeOf(from)
+                // media are stored as they are: unpacked, about the package's size
+                if (size > 0 && File(context.filesDir, "media").apply { mkdirs() }.usableSpace < size + (100L shl 20)) throw ProjectPackage.NoSpace()
                 val u = (context.contentResolver.openInputStream(from) ?: throw java.io.IOException(Str.t(R.string.projectcontroller_package_read_failed)))
-                    .use { ProjectPackage.read(it, dir, progressOf(size)) }
+                    .use { ProjectPackage.read(it, dir, check = { job?.ensureActive() }, progress = progressOf(size)) }
                 val side = ProjectPackage.relinked(u.side, u.media.mapValues { Uri.fromFile(it.value).toString() })
                 side.optJSONObject("exportSettings")?.let { ExportSettings.save(context, nid, ExportSettings.fromJson(it)) }
                 side.remove("exportSettings")
@@ -1598,24 +2219,52 @@ class ProjectController(
             projectsRevision++
             onMessage(if (name.second > 0) Str.t(R.string.projectcontroller_imported_incomplete, name.first, name.second) else Str.t(R.string.projectcontroller_imported, name.first))
         } catch (e: CancellationException) {
+            undo()
             throw e
         } catch (e: Exception) {
-            runCatching { dir.deleteRecursively(); File(projectDir, "$nid.fcproj").delete(); File(projectDir, "$nid.media.json").delete() }
-            onMessage(Str.t(R.string.projectcontroller_import_project_failed, (e as? ProjectPackage.NotAPackage)?.let { Str.t(R.string.projectcontroller_not_a_package) } ?: e.message.orEmpty()))
+            undo()
+            onMessage(Str.t(R.string.projectcontroller_import_project_failed, when (e) {
+                is ProjectPackage.NotAPackage -> Str.t(R.string.projectcontroller_not_a_package)
+                is ProjectPackage.NoSpace -> Str.t(R.string.projectcontroller_import_no_space)
+                is PackageTooLarge -> Str.t(R.string.projectcontroller_package_too_large)
+                else -> e.message.orEmpty()
+            }))
         } finally {
             packProgress = null
         }
     }
 
     /** Project settings: resolution, frame rate, audio sample rate. */
-    fun setSequenceSettings(width: Int, height: Int, fps: Double, sampleRate: Int?, scaleMotion: Boolean = false, fill: Boolean = false) = scope.launch { editLock.withLock {
+    /** Klipp Lab: the clips fill the frame (cropped) or fit inside it (bars), the frame unchanged - one undo step. */
+    fun refitToFrame(fill: Boolean) = scope.launch { editLock.withLock {
+        val q = snapshot.sequence ?: return@withLock
+        group(if (fill) "Fill the frame" else "Fit inside") {
+            refitClips(q.video.flatMap { it.clips }, q.width, q.height, q.width, q.height, fill, positions = false)
+        }
+        refresh()
+    } }
+
+    fun setSequenceSettings(width: Int, height: Int, fps: Double, sampleRate: Int?, scaleMotion: Boolean = false, fill: Boolean? = true) = scope.launch { editLock.withLock {
         val old = snapshot.sequence?.let { it.width to it.height }
         val before = snapshot.sequence?.video.orEmpty().flatMap { it.clips }
         val p = JSONObject().put("width", width).put("height", height).put("fps", fps).put("scaleMotion", scaleMotion)
         sampleRate?.let { p.put("sampleRate", it) }
-        if (snapshot.sequence == null) engine.tryExec("file.newSequence", newSeqParams().put("width", width).put("height", height).put("fps", fps).apply { sampleRate?.let { put("sampleRate", it) } })
-        else engine.tryExec("sequence.settings", p).onFailure { onMessage(Str.t(R.string.projectcontroller_change_failed, friendly(it.message))) }
-        if (old != null && old.first > 0 && old.second > 0 && (old.first != width || old.second != height)) refitClips(before, old.first, old.second, width, height, fill)
+        val q0 = snapshot.sequence
+        if (q0 == null) engine.tryExec("file.newSequence", newSeqParams().put("width", width).put("height", height).put("fps", fps).apply { sampleRate?.let { put("sampleRate", it) } })
+        else group(Str.t(R.string.projectcontroller_undo_sequence_settings)) {
+            engine.tryExec("sequence.settings", p).onFailure { onMessage(Str.t(R.string.projectcontroller_change_failed, friendly(it.message))) }
+                .onSuccess {
+                    // positions follow the new frame (the center stays the center) – see FormatChange
+                    for (m in FormatChange.moves(q0, width, height)) {
+                        if (m.keys.isEmpty()) engine.tryExec("effects.setParam", JSONObject().put("clip", m.clip).put("effect", "motion")
+                            .put("param", "position").put("value", JSONArray().put(m.x).put(m.y)))
+                        for ((mt, v) in m.keys) engine.tryExec("effects.setKeyframe", JSONObject().put("clip", m.clip).put("effect", "motion")
+                            .put("param", "position").put("mediaTime", mt).put("value", JSONArray().put(v[0]).put(v[1])))
+                    }
+                    // Klipp Lab: then each clip fills the frame (cropped) or fits inside it (bars), as asked
+                    if (old != null && fill != null) refitClips(before, old.first, old.second, width, height, fill, positions = false)
+                }
+        }
         refresh()
         onMessage(Str.t(R.string.projectcontroller_sequence_now, width, height, "%.3f".format(fps).trimEnd('0').trimEnd(',', '.')))
     } }
@@ -1629,7 +2278,7 @@ class ProjectController(
      * position or scale keyframes, stay as they are. The engine's own "scale motion" isn't used: it scales Scale as if
      * it were in source pixels, which made the picture smaller here.
      */
-    private suspend fun refitClips(clips: List<ClipSnap>, w0: Int, h0: Int, w1: Int, h1: Int, fill: Boolean) {
+    private suspend fun refitClips(clips: List<ClipSnap>, w0: Int, h0: Int, w1: Int, h1: Int, fill: Boolean, positions: Boolean = true) {
         val k = minOf(w1.toDouble() / w0, h1.toDouble() / h0)
         val sizes = HashMap<Long, Pair<Int, Int>?>()
         fun fillRatio(item: Long, w: Int, h: Int): Double? {
@@ -1640,7 +2289,7 @@ class ProjectController(
         for (c in clips) {
             if (c.text != null || c.kf.containsKey(KfKeys.POSITION) || c.kf.containsKey(KfKeys.SCALE)) continue
             val x = c.x ?: (w0 / 2.0); val y = c.y ?: (h0 / 2.0)
-            if (c.x != null || c.y != null) {
+            if (positions && (c.x != null || c.y != null)) {
                 val nx = w1 / 2.0 + (x - w0 / 2.0) * k; val ny = h1 / 2.0 + (y - h0 / 2.0) * k
                 engine.tryExec("effects.setParam", JSONObject().put("clip", c.id).put("effect", "motion").put("param", "position").put("value", JSONArray().put(nx).put(ny)))
             }
@@ -1661,6 +2310,17 @@ class ProjectController(
         snapshot.sequence?.video.orEmpty().flatMap { it.clips }.filter { it.text == null }.map { it.item }.distinct()
             .mapNotNull { sourceSize(it) }.maxByOrNull { it.first.toLong() * it.second }
     }
+
+    /**
+     * Klipp Lab: a timeline clip's picture size (rotation applied), for the monitor's drag that keeps a filling clip
+     * over the whole frame (MotionOverlay). Read once per media item; null = unknown (a title, a photo).
+     */
+    suspend fun clipPictureSize17u(clipId: Long): Pair<Int, Int>? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val item = snapshot.sequence?.video.orEmpty().flatMap { it.clips }.firstOrNull { it.id == clipId && it.text == null }?.item
+            ?: return@withContext null
+        pictureSizes17u.getOrPut(item) { sourceSize(item) }
+    }
+    private val pictureSizes17u = java.util.concurrent.ConcurrentHashMap<Long, Pair<Int, Int>?>()
 
     /** A clip's picture size as shown (rotation applied), read from its file; null = unknown. */
     private fun sourceSize(item: Long): Pair<Int, Int>? = runCatching {
@@ -1716,14 +2376,55 @@ class ProjectController(
                     p.link?.let { l -> all.filter { it.id != p.id && it.link == l && kotlin.math.abs(it.start - p.start) < 1e-3 }.forEach { ids.put(it.id) } }
                     engine.tryExec("clip.speedDuration", JSONObject().put("clips", ids).put("speed", speed).put("ripple", true)).onFailure { onMessage(friendly(it.message)) }
                 }
+                // (on tracks the captions after the clip go along – see rippleCaptions)
+                if (!state.magnetic) pieces.lastOrNull()?.let { rippleCaptions(it.id, c.start + c.duration) }
             }
         }
         refresh()
     }
 
+    /** The magnetic model of the engine's timeline as it is now. */
+    private suspend fun magNow(): se.gendut.klipp.MagTimeline {
+        val snap = engine.snapshot()
+        val rows = rowsOf(snap)
+        return se.gendut.klipp.magTimelineOf(toUi(snap, rows), rows, transitionsOf(snap), state.magSide, captionsOf(snap))
+    }
+
+    /**
+     * Magnetic timeline: after an edit the engine made on the storyline itself (a speed change, a freeze frame), the
+     * connected clips and captions go where [plan] (made from the timeline before it) puts them – those hanging on the
+     * clips after it move on with them. Inside the edit's group.
+     */
+    private suspend fun followStoryline(plan: se.gendut.klipp.MPlan?, primary: Set<Long>) {
+        val p = plan?.connectedOnly(primary) ?: return
+        val err = try { carryOut(p) } catch (e: CancellationException) { throw e } catch (e: Exception) { e.message }
+        if (err != null) { se.gendut.klipp.CrashReport.note("magnetic follow failed: $err"); onMessage(friendly(err)) }
+    }
+
     fun setSpeed(clipId: Long, percent: Int) = scope.launch { editLock.withLock {
-        engine.tryExec("clip.speedDuration", JSONObject().put("clips", JSONArray().put(clipId)).put("speed", percent).put("ripple", true))
-            .onFailure { onMessage(friendly(it.message)) }
+        val c = clipSnap(clipId)
+        if (c != null && state.magnetic) {
+            // magnetic: the clip and its linked sound get the speed; what follows on the storyline moves on (or back) with
+            // what hangs on it, as a trim of the clip's end by the change in length would move it
+            val pre = magNow()
+            val all = engine.snapshot().sequence?.let { q -> q.video + q.audio }?.flatMap { it.clips }.orEmpty()
+            val ids = JSONArray().put(clipId)
+            if (pre.leadOf(clipId) == clipId) c.link?.let { l -> all.filter { it.id != clipId && it.link == l && abs(it.start - c.start) < 1e-3 }.forEach { ids.put(it.id) } }
+            group(Str.t(R.string.projectcontroller_undo_speed)) {
+                engine.tryExec("clip.speedDuration", JSONObject().put("clips", ids).put("speed", percent).put("ripple", true))
+                    .onFailure { onMessage(friendly(it.message)) }
+                val now = engine.snapshot().sequence?.let { q -> q.video + q.audio }?.flatMap { it.clips }?.firstOrNull { it.id == clipId }
+                if (now != null && pre.leadOf(clipId) == clipId) followStoryline(pre.trim(clipId, false, (now.duration - c.duration).toFloat()), pre.primary)
+            }
+            refresh()
+            return@withLock
+        }
+        // (on tracks the captions after the clip go along – see rippleCaptions)
+        group(Str.t(R.string.projectcontroller_undo_speed), on = c != null && !state.magnetic) {
+            engine.tryExec("clip.speedDuration", JSONObject().put("clips", JSONArray().put(clipId)).put("speed", percent).put("ripple", true))
+                .onFailure { onMessage(friendly(it.message)) }
+            if (c != null && !state.magnetic) rippleCaptions(clipId, c.start + c.duration)
+        }
         refresh()
     } }
 
@@ -1751,9 +2452,16 @@ class ProjectController(
     fun addBeatMarkers(clipId: Long) = scope.launch {
         val (c, _, _) = find(clipId) ?: return@launch
         val uri = uriOf(c.item) ?: return@launch
-        val peaks = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Peaks.load(context, uri) }
         val speed = kotlin.math.abs(c.speed).coerceAtLeast(0.01)
-        val times = peaks?.let { Beats.detect(it) }.orEmpty()
+        // the beat network over the part of the file the clip uses (the level-rise finder if it can't run)
+        val a = c.sourceIn; val b = c.sourceIn + c.duration * speed
+        val net = runCatching { BeatNet.detect(context, SpeechAudio.decode(context, uri, a, b, BeatNet.RATE)) }
+            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrNull()
+        val found = net?.beats?.map { it + a } ?: run {
+            val peaks = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Peaks.load(context, uri) }
+            peaks?.let { Beats.detect(it) }.orEmpty()
+        }
+        val times = found
             .filter { !c.reverse && c.hold == null && it >= c.sourceIn && it < c.sourceIn + c.duration * speed }
             .map { c.start + (it - c.sourceIn) / speed }
         if (times.isEmpty()) { onMessage(Str.t(R.string.beats_none)); return@launch }
@@ -1840,6 +2548,35 @@ class ProjectController(
         if (ids.isEmpty()) return@withLock Result.failure(IllegalStateException(Str.t(R.string.projectcontroller_no_music, track + 1)))
         if (q.audio.withIndex().none { (i, t) -> i != track && t.clips.any { it.enabled } })
             return@withLock Result.failure(IllegalStateException(Str.t(R.string.projectcontroller_no_speech)))
+        // with a transcript: lowered under the words (SpeechDuck), not under every sound on the other tracks
+        val others = q.audio.withIndex().filter { (i, _) -> i != track }.flatMap { (_, t) -> t.clips.filter { it.enabled }.map { it.start to it.start + it.duration } }
+        val words = engine.tryExec("transcript.inspect").getOrNull()?.optJSONArray("words")?.let { a ->
+            (0 until a.length()).map { k -> a.getJSONObject(k).let { it.optLong("start") / TICKS_PER_SECOND.toDouble() to it.optLong("end") / TICKS_PER_SECOND.toDouble() } }
+        }.orEmpty()
+        val spoken = SpeechDuck.speechOnly(words, others)
+        if (spoken.size >= 3) {
+            val regions = SpeechDuck.regions(spoken)
+            var n = 0
+            group(Str.t(R.string.projectcontroller_undo_duck_music)) {
+                for (c in q.audio[track].clips.filter { it.enabled }) {
+                    val keys = SpeechDuck.keys(regions, c.start, c.start + c.duration, c.levelDb, reduceDb)
+                    if (keys.isEmpty()) continue
+                    // earlier ducking (volume keyframes) is replaced
+                    if (c.kf.containsKey(KfKeys.LEVEL)) engine.tryExec("effects.toggleAnimation", JSONObject().put("clip", c.id).put("effect", "volume").put("param", "level"))
+                    var last = Long.MIN_VALUE
+                    for ((t, v) in keys) {
+                        val ticks = frameTicks(t)
+                        if (ticks == last) continue
+                        last = ticks
+                        engine.tryExec("effects.setParam", JSONObject().put("clip", c.id).put("effect", "volume").put("param", "level")
+                            .put("value", v.coerceIn(-60.0, 15.0)).put("time", ticks).put("keyframe", true))
+                    }
+                    n++
+                }
+            }
+            refresh()
+            return@withLock Result.success(n)
+        }
         val arr = JSONArray().apply { ids.forEach { put(it) } }
         var result: Result<Int> = Result.success(0)
         group(Str.t(R.string.projectcontroller_undo_duck_music)) {
@@ -1870,6 +2607,40 @@ class ProjectController(
         Result.success(clips.size)
     }
 
+    /**
+     * Simple mode's *Fade out at the end*: the sound clips [ids] end with the film's picture ([filmEnd], s) – a clip
+     * running on past it is shortened to it – and fade out over their last [seconds] (at most half the clip), the
+     * engine's audio fade (a transition on the clip's out edge only). [on] false takes those fades away again (the
+     * length stays). One undo step. Returns the number of clips changed.
+     */
+    suspend fun fadeSoundsAtEnd(ids: List<Long>, filmEnd: Double, on: Boolean, seconds: Double = 2.0): Result<Int> = editLock.withLock {
+        val q = snapshot.sequence ?: return@withLock Result.success(0)
+        val fps = snapshot.fps.coerceAtLeast(1.0)
+        var n = 0
+        var err: String? = null
+        group(Str.t(if (on) R.string.simple_undo_fade_end else R.string.simple_undo_fade_end_off)) {
+            for (id in ids) {
+                val t = q.audio.firstOrNull { tr -> tr.clips.any { it.id == id } } ?: continue
+                val c = t.clips.first { it.id == id }
+                val fades = t.transitions.filter { it.from == id && it.to == null }
+                if (fades.isNotEmpty()) engine.tryExec("sequence.removeTransition", JSONObject().put("transitions", JSONArray(fades.map { it.id })))
+                if (!on) { if (fades.isNotEmpty()) n++; continue }
+                var end = c.start + c.duration
+                if (end > filmEnd + 0.5 / fps && filmEnd > c.start + 1.0 / fps) {
+                    engine.tryExec("timeline.trim", JSONObject().put("clip", id).put("edge", "out").put("mode", "regular")
+                        .put("delta", frameTicks(filmEnd) - exactTicks(end)).put("linked", false)).complaint()?.let { err = it }
+                    end = filmEnd
+                }
+                val frames = Math.round(minOf(seconds, (end - c.start) / 2) * fps).toInt().coerceAtLeast(1)
+                engine.tryExec("sequence.applyAudioTransition", JSONObject().put("clip", id).put("effect", "constant_power").put("frames", frames).put("edge", "out"))
+                    .onFailure { err = friendly(it.message) }
+                n++
+            }
+        }
+        refresh()
+        err?.let { Result.failure(IllegalStateException(Str.t(R.string.projectcontroller_fade_failed, it))) } ?: Result.success(n)
+    }
+
     suspend fun measureLoudness(): Result<Triple<Double, Double, Double>> {
         if (snapshot.sequence?.audio?.any { it.clips.isNotEmpty() } != true) return Result.failure(IllegalStateException(Str.t(R.string.projectcontroller_no_audio)))
         val wav = File(context.cacheDir, "loudness_${System.currentTimeMillis()}.wav")
@@ -1895,7 +2666,7 @@ class ProjectController(
 
     /** Places a sound effect ([seconds] long) at [atSec] on the first free audio track (see SoundFx.freeTrack). */
     fun placeSound(file: File, atSec: Double, seconds: Double, name: String) {
-        val busy = snapshot.sequence?.audio.orEmpty().take(3).map { t -> t.clips.map { it.start to it.end } }
+        val busy = snapshot.sequence?.audio.orEmpty().map { t -> t.clips.map { it.start to it.end } }
         placeAudio(file, atSec, SoundFx.freeTrack(busy, atSec, seconds), name, Str.t(R.string.projectcontroller_undo_sound),
             { Str.t(R.string.projectcontroller_sound_placed, it + 1) }, { Str.t(R.string.projectcontroller_sound_failed, it) })
     }
@@ -1906,23 +2677,29 @@ class ProjectController(
             val u = Uri.fromFile(file)
             val pfd = context.contentResolver.openFileDescriptor(u, "r") ?: error("cannot open the file")
             fds += pfd
-            group(undo) {
+            val placedId = group(undo) {
                 val r = engine.exec("file.import", JSONObject().put("paths", JSONArray().put(FdPath.of(pfd.fd, file.name, null))))
                 val id = r.optJSONArray("items")?.optLong(0) ?: error("the import produced no clip")
                 uris[id] = u
                 engine.tryExec("clip.rename", JSONObject().put("item", id).put("name", name))
-                engine.exec("timeline.place", JSONObject().put("item", id).put("track", "A${track + 1}").put("time", frameTicks(atSec)).put("insert", false).put("video", false))
+                // magnetic: connected below the storyline on the first free track (a new one when all are taken) – it
+                // never covers other sound; on tracks: on the track asked for
+                // (placeConnected has said why it couldn't)
+                if (state.magnetic) { if (!placeConnected(id, atSec)) throw IllegalStateException("") }
+                else engine.exec("timeline.place", JSONObject().put("item", id).put("track", "A${track + 1}").put("time", frameTicks(atSec)).put("insert", false).put("video", false))
+                id
             }
             refresh()
-            onMessage(placed(track))
+            val on = snapshot.sequence?.audio?.indexOfFirst { t -> t.clips.any { it.item == placedId } }?.takeIf { it >= 0 } ?: track
+            onMessage(placed(on))
         } catch (e: Exception) {
-            onMessage(failed(e.message.orEmpty()))
+            if (!e.message.isNullOrEmpty() || e !is IllegalStateException) onMessage(failed(e.message.orEmpty()))
         }
     } }
 
     // ------------------------------------------------------------------ properties, titles, fades, captions
 
-    private fun find(id: Long): Triple<ClipSnap, TrackSnap, Boolean>? {
+    fun find(id: Long): Triple<ClipSnap, TrackSnap, Boolean>? {
         val q = snapshot.sequence ?: return null
         for (t in q.video) t.clips.firstOrNull { it.id == id }?.let { return Triple(it, t, false) }
         for (t in q.audio) t.clips.firstOrNull { it.id == id }?.let { return Triple(it, t, true) }
@@ -2020,6 +2797,81 @@ class ProjectController(
             } else {
                 engine.tryExec("effects.setParam", JSONObject().put("clip", id).put("effect", eff).put("param", param)
                     .put("value", valueOf(key, c.at(tt))).put("keyframe", true).put("time", frameTicks(tt))).onFailure { onMessage(friendly(it.message)) }
+            }
+            refresh()
+        } }
+    }
+
+    /**
+     * Klipp Lab: Picture › Position › Presets - movement as ordinary keyframes on Scale and Position (still editable).
+     * The base is the clip's value before any preset (its first keyframe, else its fixed value), so a preset applied
+     * again doesn't add up. zoomIn / zoomOut: 100 → 115 % of the base over the whole clip (linear, a steady push);
+     * punchIn: the base, then 130 % from the playhead (hold - a cut-in); shake: half a second from the playhead of
+     * decaying jolts (1.5 % of the width, the same each time), the clip at 104 % at least so the edges stay outside;
+     * clear: the base again, no keyframes.
+     */
+    override fun applyMotionPreset(id: Long, preset: String, at: Float) {
+        scope.launch { editLock.withLock {
+            val (c, _, _) = find(id) ?: return@launch
+            if (c.text != null) return@launch
+            val w = (snapshot.sequence?.width ?: 1920).toDouble()
+            val h = (snapshot.sequence?.height ?: 1080).toDouble()
+            val frame = 1.0 / snapshot.fps.coerceAtLeast(1.0)
+            val s0 = c.kf[KfKeys.SCALE]?.firstOrNull()?.v?.firstOrNull() ?: c.scale
+            val pos0 = c.kf[KfKeys.POSITION]?.firstOrNull()?.v
+            val x0 = pos0?.getOrNull(0) ?: c.x ?: (w / 2); val y0 = pos0?.getOrNull(1) ?: c.y ?: (h / 2)
+            val start = c.start; val last = clampIn(c, c.end)
+            val tt = clampIn(c, at.toDouble())
+            suspend fun still(key: String, value: Any) {
+                val (eff, param) = KfKeys.engine(key)
+                if (c.kf.containsKey(key)) engine.tryExec("effects.toggleAnimation", JSONObject().put("clip", id).put("effect", eff).put("param", param))
+                engine.tryExec("effects.setParam", JSONObject().put("clip", id).put("effect", eff).put("param", param).put("value", value))
+                    .onFailure { onMessage(friendly(it.message)) }
+            }
+            suspend fun key(key: String, t: Double, value: Any) {
+                val (eff, param) = KfKeys.engine(key)
+                engine.tryExec("effects.setParam", JSONObject().put("clip", id).put("effect", eff).put("param", param)
+                    .put("value", value).put("keyframe", true).put("time", frameTicks(clampIn(c, t)))).onFailure { onMessage(friendly(it.message)) }
+            }
+            // the keyframes just made, with their media times, all to [interp]
+            suspend fun interpAll(key: String, interp: String) {
+                val (eff, param) = KfKeys.engine(key)
+                val now = engine.snapshot().sequence?.let { q -> (q.video + q.audio).flatMap { it.clips }.firstOrNull { it.id == id } } ?: return
+                for (k in now.kf[key].orEmpty()) engine.tryExec("effects.setInterpolation", JSONObject().put("clip", id).put("effect", eff)
+                    .put("param", param).put("mediaTime", k.mt).put("interpolation", interp))
+            }
+            fun pos(x: Double, y: Double) = JSONArray().put(x).put(y)
+            val label = when (preset) { "zoomIn" -> "Zoom in"; "zoomOut" -> "Zoom out"; "punchIn" -> "Punch-in"; "shake" -> "Shake"; else -> "Clear movement" }
+            group(label) {
+                when (preset) {
+                    "zoomIn", "zoomOut" -> {
+                        still(KfKeys.SCALE, s0)
+                        val (a, b) = if (preset == "zoomIn") s0 to s0 * 1.15 else s0 * 1.15 to s0
+                        key(KfKeys.SCALE, start, a); key(KfKeys.SCALE, last, b)
+                        interpAll(KfKeys.SCALE, "linear")
+                    }
+                    "punchIn" -> {
+                        still(KfKeys.SCALE, s0)
+                        if (tt - start < frame / 2) setParam(id, "motion", "scale", s0 * 1.3)
+                        else { key(KfKeys.SCALE, start, s0); key(KfKeys.SCALE, tt, s0 * 1.3); interpAll(KfKeys.SCALE, "hold") }
+                    }
+                    "shake" -> {
+                        if (!c.kf.containsKey(KfKeys.SCALE) && s0 < 104.0) still(KfKeys.SCALE, 104.0)
+                        still(KfKeys.POSITION, pos(x0, y0))
+                        val rnd = java.util.Random(7L)
+                        val n = 8; val dt = 0.5 / n; val amp = 0.015 * w
+                        key(KfKeys.POSITION, tt, pos(x0, y0))
+                        for (i in 1 until n) {
+                            val t = tt + i * dt
+                            if (t > last) break
+                            val a = amp * (1.0 - i.toDouble() / n)
+                            key(KfKeys.POSITION, t, pos(x0 + (rnd.nextDouble() * 2 - 1) * a, y0 + (rnd.nextDouble() * 2 - 1) * a))
+                        }
+                        if (tt + 0.5 <= last) key(KfKeys.POSITION, tt + 0.5, pos(x0, y0))
+                        interpAll(KfKeys.POSITION, "linear")
+                    }
+                    else -> { still(KfKeys.SCALE, s0); still(KfKeys.POSITION, pos(x0, y0)) }
+                }
             }
             refresh()
         } }
@@ -2186,6 +3038,29 @@ class ProjectController(
         } }
     }
 
+    /**
+     * Auto reframe ([Reframe]): the clip's scale set to fill the frame and its position replaced by the plan's keyframes.
+     * One undo step.
+     */
+    suspend fun applyReframe(clipId: Long, plan: Reframe.Plan) = editLock.withLock {
+        val c = find(clipId)?.first ?: return@withLock
+        group(Str.t(R.string.reframe_undo)) {
+            suspend fun cmd(param: String, extra: JSONObject.() -> Unit) =
+                engine.tryExec("effects.setParam", JSONObject().put("clip", clipId).put("effect", "motion").put("param", param).apply(extra))
+            if (c.kf.containsKey(KfKeys.SCALE)) engine.tryExec("effects.toggleAnimation", JSONObject().put("clip", clipId).put("effect", "motion").put("param", "scale"))
+            cmd("scale") { put("value", plan.scale) }
+            if (c.kf.containsKey(KfKeys.POSITION)) engine.tryExec("effects.toggleAnimation", JSONObject().put("clip", clipId).put("effect", "motion").put("param", "position"))
+            var last = Long.MIN_VALUE
+            for ((t, x, y) in plan.keys) {
+                val ticks = frameTicks(t)
+                if (ticks == last) continue
+                last = ticks
+                cmd("position") { put("value", JSONArray().put(x).put(y)).put("time", ticks).put("keyframe", true) }
+            }
+        }
+        refresh()
+    }
+
     override fun resetMotion(id: Long) {
         val q = snapshot.sequence ?: return
         setProps(id, q.width / 2f, q.height / 2f, 100f, 0f, 100f)
@@ -2207,6 +3082,20 @@ class ProjectController(
                     JSONObject().put("clip", id).put("effect", if (audio) "constant_power" else "cross_dissolve").put("frames", frames).put("edge", if (edgeIn) "in" else "out"),
                 ).onFailure { onMessage(Str.t(R.string.projectcontroller_fade_failed, friendly(it.message))) }
             }
+            refresh()
+        } }
+    }
+
+    override fun setFade(id: Long, edgeIn: Boolean, seconds: Float) {
+        scope.launch { editLock.withLock {
+            val (_, _, audio) = find(id) ?: return@launch
+            val frames = Math.round(seconds * snapshot.fps).toInt().coerceAtLeast(1)
+            // (the engine's own command would dissolve into a clip that touches the edge: the bridge places a fade)
+            engine.tryExec(
+                "klipp.fadeAtCut",
+                JSONObject().put("clip", id).put("effect", if (audio) "constant_power" else "cross_dissolve").put("frames", frames)
+                    .put("edge", if (edgeIn) "in" else "out").put("audio", audio),
+            ).onFailure { onMessage(Str.t(R.string.projectcontroller_fade_failed, friendly(it.message))) }
             refresh()
         } }
     }
@@ -2280,28 +3169,27 @@ class ProjectController(
         } }
     }
 
-    override fun addTitle(text: String, at: Float, look: String, onAdded: (Long) -> Unit) {
+    override fun addTitle(text: String, at: Float, look: String, seconds: Double?, onAdded: (Long) -> Unit) {
         scope.launch { editLock.withLock {
             val q = snapshot.sequence ?: run { onMessage(Str.t(R.string.projectcontroller_add_clip_first)); return@launch }
             val l = TitleLook.parse(look)
-            val size = q.height * when (l.template) {
-                TitleTemplate.LOWER_THIRD -> 0.062; TitleTemplate.CHAPTER -> 0.085; TitleTemplate.ROLL -> 0.05; TitleTemplate.FREE -> 0.09
-            }
+            val size = titleSize(l.template, q.width.toDouble(), q.height.toDouble())
             // the default length from settings (credits rolls twice as long)
-            val seconds = se.gendut.klipp.AppPrefs.titleSeconds(context).toDouble() * if (l.template == TitleTemplate.ROLL) 2 else 1
-            // a place the timeline shows (V1–V3), free for the whole title – else say why and make nothing
+            val seconds = seconds ?: (se.gendut.klipp.AppPrefs.titleSeconds(context).toDouble() * if (l.template == TitleTemplate.ROLL) 2 else 1)
+            // the topmost video track (always seen), free for the whole title – or a new track on top; else say why and make nothing
             val fps = snapshot.fps.coerceAtLeast(1.0)
             fun f(sec: Double) = Math.round(sec * fps)
+            val rows = state.tracks
             val place = titlePlace(
                 q.video.map { t -> t.clips.map { FrameSpan(f(it.start), f(it.start + it.duration)) } },
-                q.video.mapIndexed { i, t -> t.locked || (i < SHOWN_VIDEO_TRACKS && state.locked(SHOWN_VIDEO_TRACKS - 1 - i)) },
-                f(at.toDouble()), f(seconds),
+                q.video.mapIndexed { i, t -> t.locked || state.locked(rows.videoRow(i)) },
+                f(at.toDouble()), f(seconds), se.gendut.klipp.MAX_VIDEO_TRACKS,
             )
             if (!place.ok) {
+                val top = q.video.size
                 onMessage(when (place.problem) {
-                    TitlePlaceProblem.COVERED -> Str.t(R.string.projectcontroller_title_no_track_covered)
-                    TitlePlaceProblem.LOCKED -> Str.t(R.string.projectcontroller_title_no_track_locked)
-                    else -> Str.t(R.string.projectcontroller_title_no_track_room, (if (seconds % 1.0 == 0.0) "%.0f" else "%.1f").format(seconds))
+                    TitlePlaceProblem.LOCKED -> Str.t(R.string.projectcontroller_title_top_locked, top, se.gendut.klipp.MAX_VIDEO_TRACKS)
+                    else -> Str.t(R.string.projectcontroller_title_top_busy, top, (if (seconds % 1.0 == 0.0) "%.0f" else "%.1f").format(seconds), se.gendut.klipp.MAX_VIDEO_TRACKS)
                 })
                 return@launch
             }
@@ -2309,12 +3197,15 @@ class ProjectController(
                 .put("seconds", seconds)
                 .put("size", size.coerceAtLeast(12.0))
                 .put("position", JSONArray().put(q.width / 2.0).put(q.height * 0.82))
-            // the track named (the engine refuses it if it isn't free); a new one is made by the engine, the next one up
-            if (!place.create) place.track?.let { p.put("track", it) }
-            val r = engine.tryExec("graphics.newText", p)
-            r.onFailure { onMessage(Str.t(R.string.projectcontroller_title_failed, friendly(it.message))) }
-            val clip = r.getOrNull()?.optLong("clip")?.takeIf { it > 0 }
-            if (clip != null && look.isNotEmpty()) setParam(clip, "graphic_text", "name", look)
+            // the track named (the engine refuses it if it isn't free); a new top track is added first – both one undo step
+            place.track?.let { p.put("track", it) }
+            // the title, its look and (when needed) a new top track first: one undo step
+            val clip = group(Str.t(R.string.projectcontroller_undo_title)) {
+                if (place.create) engine.tryExec("sequence.addTracks", JSONObject().put("video", 1).put("audio", 0)).onFailure { onMessage(friendly(it.message)) }
+                val r = engine.tryExec("graphics.newText", p)
+                r.onFailure { onMessage(Str.t(R.string.projectcontroller_title_failed, friendly(it.message))) }
+                r.getOrNull()?.optLong("clip")?.takeIf { it > 0 }?.also { if (look.isNotEmpty()) setParam(it, "graphic_text", "name", look) }
+            }
             refresh()
             clip?.let { state.selected = it; state.inspecting = true; onAdded(it) }
         } }
@@ -2697,28 +3588,30 @@ class ProjectController(
         } }
     }
 
-    private fun toUi(s: Snapshot): List<Clip> {
+    private fun toUi(s: Snapshot, rows: List<TrackDef>): List<Clip> {
         val q = s.sequence ?: return emptyList()
         val out = ArrayList<Clip>()
         val media = s.media.associateBy { it.id }
-        q.video.take(3).forEachIndexed { k, t ->
-            for (c in t.clips) out += c.toUi(2 - k, if (c.isTitle) ClipKind.TITLE else ClipKind.VIDEO, media[c.item])
+        q.video.forEachIndexed { k, t ->
+            for (c in t.clips) out += c.toUi(rows.videoRow(k), if (c.isTitle) ClipKind.TITLE else ClipKind.VIDEO, media[c.item], rows.lastIndex)
         }
-        q.audio.take(3).forEachIndexed { k, t ->
-            for (c in t.clips) out += c.toUi(3 + k, ClipKind.AUDIO, media[c.item])
+        q.audio.forEachIndexed { k, t ->
+            // a sound file of its own (music, a sound, a recorded voice) in the music color; a video's sound in the quiet one
+            for (c in t.clips) out += c.toUi(rows.audioRow(k), if (media[c.item]?.hasVideo == false) ClipKind.MUSIC else ClipKind.AUDIO, media[c.item], rows.lastIndex)
         }
         return out
     }
 
-    private fun ClipSnap.toUi(track: Int, kind: ClipKind, m: MediaInfo?): Clip {
+    private fun ClipSnap.toUi(track: Int, kind: ClipKind, m: MediaInfo?, lastRow: Int): Clip {
         // titles can be extended as far as you like
         // the file's length according to Media3 (same as the player) – the one that limits how far the clip can be extended
-        val total = if (isTitle) (sourceIn + duration + 3600).toFloat() else (MediaProbe.length(uris[item], m?.duration) ?: (sourceIn + duration)).toFloat()
+        // (a picture too: it lasts as long as its clip is made)
+        val total = if (isTitle || m?.still == true) (sourceIn + duration + 3600).toFloat() else (MediaProbe.length(uriOf(item), m?.duration) ?: (sourceIn + duration)).toFloat()
         return Clip(
             id = id,
             name = name,
             kind = kind,
-            track = track.coerceIn(0, TRACKS.lastIndex),
+            track = track.coerceIn(0, lastRow),
             start = start.toFloat(),
             length = duration.toFloat(),
             srcIn = sourceIn.toFloat(),
@@ -2732,12 +3625,17 @@ class ProjectController(
             reverse = reverse,
             group = group,
             label = se.gendut.klipp.ClipLabel.of(label),
+            audioStream = audioStream,
+            sourceChannels = sourceChannels,
         )
     }
 
     fun close() {
-        if (McrawStore17u.relink != null) McrawStore17u.relink = null
-        McrawStore17u.kick = null
+        // (only this controller's: a new one may have set its own already)
+        if (McrawStore17u.relink === mcrawRelink) McrawStore17u.relink = null
+        if (McrawStore17u.has === mcrawHas) McrawStore17u.has = null
+        if (McrawStore17u.remove === mcrawRemove) McrawStore17u.remove = null
+        if (McrawStore17u.kick === mcrawKick) McrawStore17u.kick = null
         // a pending save happens now (a couple of seconds at most), before the engine is released
         if (saveJob?.isActive == true) {
             saveJob?.cancel()

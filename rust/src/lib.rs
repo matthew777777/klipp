@@ -11,6 +11,8 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 pub mod audio;
+pub mod face;
+pub mod flow;
 pub mod fds;
 pub mod offline;
 pub mod render;
@@ -227,6 +229,66 @@ impl Bridge {
                     Err(e) => json!({"ok": false, "error": e.to_string()}).to_string(),
                 };
             }
+            "klipp.fadeAtCut" => {
+                // A fade on one side of a clip edge – to or from nothing – also where another clip touches that edge.
+                // The engine's own command dissolves into the neighbour whenever there is one; this is the one-sided
+                // fade the fade handle gives when dragged into its own clip (as in other editing programs: dragged
+                // away from the cut, a fade; across the cut, a crossfade). Same parameters as
+                // sequence.applyVideoTransition / applyAudioTransition: clip, edge ("in"/"out"), frames, effect,
+                // plus "audio": bool. One undo step.
+                use filmcraft_engine::project::{TrackKind, TransitionAlign, TransitionId};
+                let Some(clip) = params["clip"].as_u64() else {
+                    return json!({"ok": false, "error": "needs clip"}).to_string();
+                };
+                let edge_in = params["edge"].as_str() == Some("in");
+                let kind = if params["audio"].as_bool().unwrap_or(false) { TrackKind::Audio } else { TrackKind::Video };
+                let frames = params["frames"].as_i64().unwrap_or(1).max(1);
+                let (track, mut tr) = match filmcraft_engine::commands::preview_transition(&self.session, &params, kind) {
+                    Ok(x) => x,
+                    Err(e) => return json!({"ok": false, "error": e.to_string()}).to_string(),
+                };
+                let rate = self.session.sequence_rate();
+                // the clip's own length is the room (the engine's plan halved it for a crossfade)
+                let Some((cs, ce)) = self.session.active_sequence().and_then(|q| q.track(track))
+                    .and_then(|t| t.item(filmcraft_engine::project::ClipId(clip))).map(|it| (it.start, it.end())) else {
+                    return json!({"ok": false, "error": "no such clip"}).to_string();
+                };
+                let want = rate.tick_of(frames);
+                if edge_in {
+                    let dur = want.min(ce - cs);
+                    tr.from = None;
+                    tr.start = cs;
+                    tr.duration = dur;
+                    tr.align = TransitionAlign::StartAtCut;
+                } else {
+                    let dur = want.min(ce - cs);
+                    tr.to = None;
+                    tr.start = rate.snap(ce - dur);
+                    tr.duration = ce - tr.start;
+                    tr.align = TransitionAlign::EndAtCut;
+                }
+                if tr.duration < rate.tick_of(1) {
+                    return json!({"ok": false, "error": "no room for a fade: the clip is shorter than a frame"}).to_string();
+                }
+                let r = self.session.edit_sequence("Apply Fade", |q, ctx, _| {
+                    let t = q.track_mut(track).ok_or_else(|| filmcraft_engine::EngineError::Other("no track".into()))?;
+                    if t.locked {
+                        return Err(filmcraft_engine::EngineError::Other("the track is locked".into()));
+                    }
+                    tr.id = TransitionId(ctx.alloc());
+                    // the transition on that side of the clip is replaced (a crossfade into the neighbour, an earlier fade)
+                    let c = filmcraft_engine::project::ClipId(clip);
+                    t.transitions.retain(|x| if edge_in { x.to != Some(c) } else { x.from != Some(c) });
+                    let id = tr.id;
+                    t.transitions.push(tr);
+                    t.sort();
+                    Ok(id)
+                });
+                return match r {
+                    Ok(id) => json!({"ok": true, "result": {"transition": id.0}}).to_string(),
+                    Err(e) => json!({"ok": false, "error": e.to_string()}).to_string(),
+                };
+            }
             "klipp.clearRedo" => {
                 // a change outside the engine (color) after an undo: the engine's redo steps no longer apply
                 self.session.history.redo.clear();
@@ -393,6 +455,14 @@ fn clip_json(c: &TrackItem) -> Value {
         // color label (as in other editing programs)
         "label": c.label.name(),
     });
+    // audio clips of a file with several audio streams or channels: which stream (0 = the first) and which of its
+    // channels the clip plays (empty = the first two) – the app's player picks them (engine/AudioChannels.kt)
+    if c.audio_stream != 0 {
+        v["audioStream"] = json!(c.audio_stream);
+    }
+    if !c.source_channels.is_empty() {
+        v["sourceChannels"] = json!(c.source_channels);
+    }
     if let Some(m) = c.effect("motion") {
         let pos = m.param("position").map(|p| p.vec2_at(t0));
         v["x"] = pos.map(|p| num(p.x)).unwrap_or(Value::Null);
@@ -555,6 +625,20 @@ fn collect_items(p: &Project, entries: &[BinEntry], out: &mut Vec<Value>, s: &Se
                         "fps": mc.info.video.as_ref().map(|v| v.frame_rate.as_f64()),
                         "codec": mc.info.video.as_ref().map(|v| v.codec.clone()),
                         "hasAudio": !mc.info.audio_streams.is_empty(),
+                        // what the file is (the media panel's filter and list): movie, audio, still …
+                        "kind": match mc.info.kind {
+                            filmcraft_media::MediaKind::Movie => "movie",
+                            filmcraft_media::MediaKind::AudioOnly => "audio",
+                            filmcraft_media::MediaKind::Still => "still",
+                            filmcraft_media::MediaKind::ImageSequence => "sequence",
+                            filmcraft_media::MediaKind::Synthetic => "synthetic",
+                        },
+                        "container": mc.info.container,
+                        "fileSize": mc.info.file_size,
+                        "bitrate": mc.info.video.as_ref().and_then(|v| v.bitrate),
+                        "audioCodec": mc.info.audio_streams.first().map(|a| a.codec.clone()),
+                        "sampleRate": mc.info.audio_streams.first().map(|a| a.sample_rate),
+                        "channels": mc.info.audio_streams.first().map(|a| a.channels),
                         "markIn": mc.mark_in.map(secs),
                         "markOut": mc.mark_out.map(secs),
                         "bin": bin,
@@ -958,6 +1042,139 @@ mod jni_track {
             v
         }));
         let Ok(out) = out else { return null };
+        let Ok(arr) = env.new_float_array(out.len() as i32) else { return null };
+        if env.set_float_array_region(&arr, 0, &out).is_err() {
+            return null;
+        }
+        arr.into_raw()
+    }
+
+    /// Face following (see face.rs): a tracker for a `w`×`h` work image of frames stored turned `rotation` degrees.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_se_gendut_klipp_engine_Engine_nativeFaceNew(_env: JNIEnv, _c: JClass, w: jint, h: jint, rotation: jint) -> jlong {
+        super::jni_api::install_panic_hook();
+        if !(16..=4096).contains(&w) || !(16..=4096).contains(&h) {
+            return 0;
+        }
+        catch_unwind(|| Box::into_raw(Box::new(super::face::FaceTracker::new(w as usize, h as usize, rotation))) as jlong).unwrap_or(0)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_se_gendut_klipp_engine_Engine_nativeFaceFree(_env: JNIEnv, _c: JClass, h: jlong) {
+        if h == 0 {
+            return;
+        }
+        // SAFETY: h comes from nativeFaceNew and is freed only once (Kotlin zeroes the handle).
+        let _ = catch_unwind(AssertUnwindSafe(|| drop(unsafe { Box::from_raw(h as *mut super::face::FaceTracker) })));
+    }
+
+    /// As nativeTrackFrame, for faces: `reset` picks the face under the window (cx, cy, rx, ry in buffer orientation).
+    /// Response `[dx, dy, scale, rotation, quality, 5, landmarks…]` in DISPLAY orientation; quality 0 = face not found.
+    #[unsafe(no_mangle)]
+    #[allow(clippy::too_many_arguments)]
+    pub extern "system" fn Java_se_gendut_klipp_engine_Engine_nativeFaceFrame<'a>(
+        env: JNIEnv<'a>, _c: JClass<'a>, h: jlong, buf: JByteBuffer<'a>, offset: jint, row_stride: jint, pixel_stride: jint, src_w: jint, src_h: jint,
+        reset: jboolean, cx: jfloat, cy: jfloat, rx: jfloat, ry: jfloat,
+    ) -> jfloatArray {
+        let null = std::ptr::null_mut();
+        if h == 0 || offset < 0 || row_stride <= 0 || pixel_stride <= 0 || src_w <= 0 || src_h <= 0 {
+            return null;
+        }
+        let Ok(ptr) = env.get_direct_buffer_address(&buf) else { return null };
+        let Ok(cap) = env.get_direct_buffer_capacity(&buf) else { return null };
+        if ptr.is_null() {
+            return null;
+        }
+        let (off, rs, ps, sw, sh) = (offset as usize, row_stride as usize, pixel_stride as usize, src_w as usize, src_h as usize);
+        let last = (sh - 1).checked_mul(rs).and_then(|a| (sw - 1).checked_mul(ps).and_then(|b| a.checked_add(b))).and_then(|a| a.checked_add(off));
+        let Some(last) = last.filter(|&l| l < cap) else { return null };
+        // SAFETY: as in nativeTrackFrame – the region lies within the buffer and is not written during the call.
+        let bytes = unsafe { std::slice::from_raw_parts(ptr.add(off) as *const u8, last + 1 - off) };
+        let out = catch_unwind(AssertUnwindSafe(|| {
+            // SAFETY: the handle lives as long as the tracker in Kotlin; calls come from one thread at a time.
+            let t = unsafe { &mut *(h as *mut super::face::FaceTracker) };
+            t.load(bytes, rs, ps, sw, sh);
+            if reset != 0 { t.reset(cx, cy, rx, ry) } else { t.step() }
+        }));
+        let Ok(out) = out else { return null };
+        let Ok(arr) = env.new_float_array(out.len() as i32) else { return null };
+        if env.set_float_array_region(&arr, 0, &out).is_err() {
+            return null;
+        }
+        arr.into_raw()
+    }
+
+    /// Dense optical flow (flow.rs) for motion blur: an estimator for a `w`×`h` work image.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_se_gendut_klipp_engine_Engine_nativeFlowNew(_env: JNIEnv, _c: JClass, w: jint, h: jint) -> jlong {
+        super::jni_api::install_panic_hook();
+        if !(16..=4096).contains(&w) || !(16..=4096).contains(&h) {
+            return 0;
+        }
+        catch_unwind(|| Box::into_raw(Box::new(super::flow::Flow::new(w as usize, h as usize))) as jlong).unwrap_or(0)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_se_gendut_klipp_engine_Engine_nativeFlowFree(_env: JNIEnv, _c: JClass, h: jlong) {
+        if h == 0 {
+            return;
+        }
+        // SAFETY: h comes from nativeFlowNew and is freed only once (Kotlin zeroes the handle).
+        let _ = catch_unwind(AssertUnwindSafe(|| drop(unsafe { Box::from_raw(h as *mut super::flow::Flow) })));
+    }
+
+    /// Loads a luma plane; the response is the PREVIOUS frame's velocity on the flow grid (`[gw, gh, dx, dy, …]`, px per
+    /// frame at the work size, buffer orientation), an empty array after the first frame, null on invalid arguments.
+    #[unsafe(no_mangle)]
+    #[allow(clippy::too_many_arguments)]
+    pub extern "system" fn Java_se_gendut_klipp_engine_Engine_nativeFlowFrame<'a>(
+        env: JNIEnv<'a>, _c: JClass<'a>, h: jlong, buf: JByteBuffer<'a>, offset: jint, row_stride: jint, pixel_stride: jint, src_w: jint, src_h: jint,
+    ) -> jfloatArray {
+        let null = std::ptr::null_mut();
+        if h == 0 || offset < 0 || row_stride <= 0 || pixel_stride <= 0 || src_w <= 0 || src_h <= 0 {
+            return null;
+        }
+        let Ok(ptr) = env.get_direct_buffer_address(&buf) else { return null };
+        let Ok(cap) = env.get_direct_buffer_capacity(&buf) else { return null };
+        if ptr.is_null() {
+            return null;
+        }
+        let (off, rs, ps, sw, sh) = (offset as usize, row_stride as usize, pixel_stride as usize, src_w as usize, src_h as usize);
+        let last = (sh - 1).checked_mul(rs).and_then(|a| (sw - 1).checked_mul(ps).and_then(|b| a.checked_add(b))).and_then(|a| a.checked_add(off));
+        let Some(last) = last.filter(|&l| l < cap) else { return null };
+        // SAFETY: as in nativeTrackFrame – the region lies within the buffer and is not written during the call.
+        let bytes = unsafe { std::slice::from_raw_parts(ptr.add(off) as *const u8, last + 1 - off) };
+        let out = catch_unwind(AssertUnwindSafe(|| {
+            // SAFETY: the handle lives as long as the estimator in Kotlin; calls come from one thread at a time.
+            let f = unsafe { &mut *(h as *mut super::flow::Flow) };
+            if !f.load(bytes, rs, ps, sw, sh) {
+                return None;
+            }
+            let (gw, gh) = f.grid();
+            Some(f.step().map(|g| [gw as f32, gh as f32].into_iter().chain(g).collect::<Vec<f32>>()).unwrap_or_default())
+        }));
+        let Ok(Some(out)) = out else { return null };
+        let Ok(arr) = env.new_float_array(out.len() as i32) else { return null };
+        if env.set_float_array_region(&arr, 0, &out).is_err() {
+            return null;
+        }
+        arr.into_raw()
+    }
+
+    /// The last frame's velocity (as nativeFlowFrame's response), after the last frame; null if there is none.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_se_gendut_klipp_engine_Engine_nativeFlowFinish<'a>(env: JNIEnv<'a>, _c: JClass<'a>, h: jlong) -> jfloatArray {
+        let null = std::ptr::null_mut();
+        if h == 0 {
+            return null;
+        }
+        let out = catch_unwind(AssertUnwindSafe(|| {
+            // SAFETY: as in nativeFlowFrame.
+            let f = unsafe { &mut *(h as *mut super::flow::Flow) };
+            let (gw, gh) = f.grid();
+            f.finish().map(|g| [gw as f32, gh as f32].into_iter().chain(g).collect::<Vec<f32>>())
+        }));
+        let Ok(Some(out)) = out else { return null };
         let Ok(arr) = env.new_float_array(out.len() as i32) else { return null };
         if env.set_float_array_region(&arr, 0, &out).is_err() {
             return null;

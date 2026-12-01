@@ -43,7 +43,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -51,6 +50,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.platform.LocalDensity
@@ -173,9 +173,9 @@ class GradeState {
     private fun put(id: Long, g: ClipGrade?) {
         // empty = a node that neither grades nor has a window/qualifier (those must stay while being set up)
         // (a film turned off is kept for when it is turned on again)
-        // (Klipp Lab: nor one that only says how the clip was recorded – its log curve, with no EI rating: that is not a
-        // grade but it is the clip's input, and it was dropped, so a clip set to another curve went back to S-Log3)
-        if (g == null || (g.isNeutral && g.ei == null && g.layer == null && g.nodes.size == 1 && g.nodes.none { it.hasKey || it.filmOff != null })) grades.remove(id) else grades[id] = g
+        // (Klipp Lab: nor one that only says how the clip was recorded – its log curve, with no EI rating; and a node turned
+        // off or at 0 % mix still holds its settings – only what would be neutral when on goes)
+        if (g == null || (g.isNeutral && g.ei == null && g.layer == null && g.nodes.size == 1 && g.nodes.none { it.hasKey || it.filmOff != null || !it.copy(enabled = true, mix = 1f).isNeutral })) grades.remove(id) else grades[id] = g
         // a lingering drag state for the clip would otherwise show the old grade for a while (e.g. after "Reset" or undo)
         if (live?.first == id) live = id to (g ?: ClipGrade())
         revision++
@@ -253,7 +253,9 @@ class GradeState {
      * (the film's halation, grain, diffusion). The values are prepared off the main thread, only the latest is used
      * (a drag never queues up); no undo step – the commit follows.
      */
-    fun previewNode(clip: Long, n: GradeNode) {
+    fun previewNode(clip: Long, n0: GradeNode) {
+        // as the chain computes it: an OpenDRT a whole film makes idle stays out while dragging too (ClipGrade.afterFilm)
+        val n = if (n0.drt != null && ClipGrade.drtIgnored(of(clip).let { g -> g.copy(nodes = g.nodes.map { if (it.id == n0.id) n0 else it }) }, n0.id)) n0.copy(drt = null) else n0
         previewNext.set(clip to n)
         if (!previewRunning.compareAndSet(false, true)) return
         Thread({
@@ -342,6 +344,14 @@ data class ColorClip(
 )
 
 /** The clip the color page works on: the selected one, else the topmost under the playhead, else the first. */
+/** The clips the color page grades: the video clips of all video tracks, in timeline order. */
+internal fun colorClipsOf(controller: se.gendut.klipp.engine.ProjectController): List<ColorClip> {
+    val q = controller.snapshot.sequence ?: return emptyList()
+    return q.video.flatMapIndexed { k, t ->
+        t.clips.filter { it.text == null }.map { c -> ColorClip(c.id, c.name, c.start.toFloat(), c.end.toFloat(), controller.uriOf(c.item), c.sourceIn, q.video.size - 1 - k, c.speed, c.hold, c.reverse, item = c.item) }
+    }.sortedBy { it.start }
+}
+
 internal fun currentColorClip(clips: List<ColorClip>, state: EditorState): ColorClip? =
     clips.firstOrNull { it.id == state.selected }
         ?: clips.filter { state.playhead >= it.start && state.playhead < it.end }.minByOrNull { it.track }
@@ -403,16 +413,11 @@ fun ColorPage(
             state.playing = false
             if (state.playhead < c.start || state.playhead >= c.end) state.playhead = (c.start + c.end) / 2
         }
-        // Klipp Lab: a thin scrub bar for the whole timeline (the clips as segments, the playhead): drag or tap to move
-        // through the edit without the Edit page; the clip under the playhead becomes the one graded
-        ColorScrub(clips, state.playhead) { t ->
-            state.playing = false
-            state.playhead = t
-            clips.firstOrNull { t >= it.start && t < it.end }?.let { if (it.id != state.selected) state.selected = it.id }
-        }
         current?.let { rawControls(it) }
         NodeRow(
             current, g, node?.id, more,
+            // a RAW clip's develop comes before node 1: its chip leads the chain (no row of its own above the nodes)
+            lead = {},  // (Klipp Lab: the RAW develop keeps its own row above the nodes)
             onPick = { haptics.tick(); nodeId = it; more = false },
             onMenu = { haptics.heavy(); nodeMenu = it },
             onAdd = {
@@ -431,7 +436,12 @@ fun ColorPage(
             when {
                 more -> ColorMore(state, gs, clips, current, look, moreTab, { moreTab = it }, setNode = { nodeId = it }, onStillMenu = { haptics.heavy(); stillMenu = it }, onDone = { more = false }, timeline = timeline)
                 current == null || node == null -> NoClip()
-                else -> NodeTools(state, gs, current, node, editor, { editor = it }, onImportLut, setNode = { nodeId = it })
+                else -> Column(Modifier.fillMaxSize()) {
+                    // the playhead within the clip, for every tool: a grade is judged over the clip, not on one frame
+                    // (the Window tool also marks the stretch its tracking covers)
+                    ClipScrubber(state, current, node.win.takeIf { editor == 5 && it.on }?.track?.let { it.t0..it.end }, Modifier.padding(bottom = 6.dp))
+                    NodeTools(state, gs, current, node, editor, { editor = it }, onImportLut, setNode = { nodeId = it })
+                }
             }
         }
     }
@@ -464,9 +474,22 @@ fun ColorPage(
 
     nodeMenu?.let { n ->
         val cid = current?.id
+        // (its number is its place in the chain – a node added before another takes that one's number)
+        val place = (cid?.let { gs.of(it).nodes.indexOfFirst { x -> x.id == n.id } } ?: -1).let { if (it < 0) n.id else it + 1 }
+        // a new, neutral node beside this one (the picture stays as it is until it is used): selected at once
+        fun addBeside(after: Boolean) {
+            nodeMenu = null
+            val id = cid ?: return
+            haptics.confirm()
+            val cg = gs.of(id)
+            val at = cg.nodes.indexOfFirst { it.id == n.id }.takeIf { it >= 0 } ?: return
+            val nid = cg.nodes.maxOf { it.id } + 1
+            gs.set(id, cg.copy(nodes = cg.nodes.toMutableList().apply { add(if (after) at + 1 else at, GradeNode(nid, "")) }))
+            nodeId = nid; more = false
+        }
         AlertDialog(
             onDismissRequest = { nodeMenu = null },
-            title = { Text(if (n.label.isNotBlank()) stringResource(R.string.colorpage_node_title_label, n.id, Str.name(n.label)) else stringResource(R.string.colorpage_node_title, n.id)) },
+            title = { Text(if (n.label.isNotBlank()) stringResource(R.string.colorpage_node_title_label, place, Str.name(n.label)) else stringResource(R.string.colorpage_node_title, place)) },
             text = { androidx.compose.foundation.layout.Column {
                 Column {
                     NodeMenuRow(stringResource(R.string.colorpage_node_rename)) { nodeMenu = null; renaming = n }
@@ -477,6 +500,8 @@ fun ColorPage(
                         // only one cache point per clip: the latest with cache wins – the others are turned off
                         nodeMenu = null; cid?.let { id -> gs.set(id, gs.of(id).let { cg -> cg.copy(nodes = cg.nodes.map { if (it.id == n.id) it.copy(cache = !n.cache) else it.copy(cache = false) }) }) }
                     }
+                    NodeMenuRow(stringResource(R.string.colorpage_node_add_before), tag = "nodeAddBefore") { addBeside(false) }
+                    NodeMenuRow(stringResource(R.string.colorpage_node_add_after), tag = "nodeAddAfter") { addBeside(true) }
                     NodeMenuRow(stringResource(R.string.colorpage_node_reset)) {
                         nodeMenu = null; cid?.let { id -> gs.set(id, gs.of(id).let { cg -> cg.copy(nodes = cg.nodes.map { if (it.id == n.id) GradeNode(n.id, n.label) else it }) }) }
                     }
@@ -515,13 +540,13 @@ fun ColorPage(
 }
 
 @Composable
-private fun NoClip() {
+internal fun NoClip() {
     Text(stringResource(R.string.colorpage_no_clip), color = K.OnSurfaceVar, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp))
 }
 
 /** The clips in timeline order: small pictures, a ring around the one being graded and a dot on those with a grade. */
 @Composable
-private fun ClipStrip(clips: List<ColorClip>, current: Long?, gs: GradeState, onPick: (ColorClip) -> Unit) {
+internal fun ClipStrip(clips: List<ColorClip>, current: Long?, gs: GradeState, onPick: (ColorClip) -> Unit) {
     val scroll = rememberScrollState()
     val density = LocalDensity.current
     // the clip being graded stays in view (two clips' room before it)
@@ -534,37 +559,6 @@ private fun ClipStrip(clips: List<ColorClip>, current: Long?, gs: GradeState, on
         for ((i, c) in clips.withIndex()) key(c.id) {
             ClipThumb(i + 1, c, c.id == current, graded = gs.grades[c.id]?.isNeutral == false) { onPick(c) }
         }
-    }
-}
-
-/** Klipp Lab: the whole timeline as a thin bar under the clip thumbnails - the clips' segments and the playhead. */
-@Composable
-private fun ColorScrub(clips: List<ColorClip>, playhead: Float, onSeek: (Float) -> Unit) {
-    val total = clips.maxOfOrNull { it.end } ?: return
-    if (total <= 0f) return
-    val seg = K.SurfaceHighest; val line = K.Primary; val gap = K.Bg
-    val seek by androidx.compose.runtime.rememberUpdatedState(onSeek)
-    androidx.compose.foundation.Canvas(
-        Modifier.fillMaxWidth().height(22.dp).padding(horizontal = 12.dp, vertical = 5.dp)
-            .pointerInput(total) {
-                detectTapGestures { o -> seek((o.x / size.width).coerceIn(0f, 1f) * total) }
-            }
-            .pointerInput(total) {
-                detectHorizontalDragGestures { ch, _ ->
-                    ch.consume(); seek((ch.position.x / size.width).coerceIn(0f, 1f) * total)
-                }
-            }
-            .testTag("colorScrub"),
-    ) {
-        val w = size.width; val h = size.height
-        for (c in clips) {
-            val x0 = c.start / total * w; val x1 = c.end / total * w
-            drawRoundRect(seg, androidx.compose.ui.geometry.Offset(x0 + 1f, 0f), androidx.compose.ui.geometry.Size((x1 - x0 - 2f).coerceAtLeast(1f), h),
-                androidx.compose.ui.geometry.CornerRadius(3.dp.toPx()))
-        }
-        val px = (playhead / total * w).coerceIn(0f, w)
-        drawLine(line, androidx.compose.ui.geometry.Offset(px, -2f), androidx.compose.ui.geometry.Offset(px, h + 2f), strokeWidth = 2.5.dp.toPx())
-        drawCircle(line, 4.dp.toPx(), androidx.compose.ui.geometry.Offset(px, h / 2))
     }
 }
 
@@ -596,6 +590,7 @@ private fun ClipThumb(n: Int, c: ColorClip, selected: Boolean, graded: Boolean, 
 @Composable
 private fun NodeRow(
     clip: ColorClip?, g: ClipGrade?, selected: Int?, more: Boolean,
+    lead: @Composable () -> Unit,
     onPick: (Int) -> Unit, onMenu: (GradeNode) -> Unit, onAdd: () -> Unit, onMore: () -> Unit,
     onInput: () -> Unit = {},
 ) {
@@ -622,7 +617,7 @@ private fun NodeRow(
                 val cacheStatus = se.gendut.klipp.engine.NodeCache.status(clip.id)
                 for ((i, n) in g.nodes.withIndex()) key(n.id) {
                     if (i > 0) Wire()
-                    NodeChip(n, n.id == selected && !more, { onPick(n.id) }, { onMenu(n) },
+                    NodeChip(n, i + 1, n.id == selected && !more, { onPick(n.id) }, { onMenu(n) },
                         cacheText = if (n.cache) cacheStatus ?: stringResource(R.string.colorpage_cache) else null)
                 }
                 Wire()
@@ -637,27 +632,47 @@ private fun NodeRow(
         }
         Spacer(Modifier.width(6.dp))
         val src = remember { MutableInteractionSource() }
-        val bg by animateColorAsState(if (more) K.PrimaryContainer else K.PrimaryContainer.copy(alpha = 0f), label = "gm")
+        val bg by animateColorAsState(if (more) K.Primary else K.Primary.copy(alpha = 0f), label = "gm")
         Box(
             Modifier.pressPop(src, 0.88f).size(44.dp).clip(RoundedCornerShape(14.dp)).background(bg)
                 .clickable(interactionSource = src, indication = null, role = Role.Button, onClick = onMore).testTag("colorMore"),
             contentAlignment = Alignment.Center,
-        ) { Icon(Ic.Grid, stringResource(R.string.design_color_more), tint = if (more) K.PrimarySoft else K.OnSurface, modifier = Modifier.size(20.dp)) }
+        ) { Icon(Ic.Grid, stringResource(R.string.design_color_more), tint = if (more) K.OnPrimary else K.OnSurface, modifier = Modifier.size(20.dp)) }
     }
 }
 
 @Composable
 private fun Wire() = Box(Modifier.width(8.dp).height(2.dp).background(K.OutlineVar))
 
+/**
+ * A RAW clip's develop (MotionCam, CRAW) as the first chip of the node chain, wired to node 1: outlined, as it is not a
+ * node. [busy]: a develop is running (a small spinner). [label] says what opens (screen readers).
+ */
+@Composable
+internal fun RawChip(label: String, busy: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val src = remember { MutableInteractionSource() }
+    Row(
+        Modifier.pressPop(src, 0.92f).height(44.dp).clip(RoundedCornerShape(14.dp)).border(1.5.dp, K.Outline, RoundedCornerShape(14.dp))
+            .clickable(interactionSource = src, indication = null, role = Role.Button, onClickLabel = label, onClick = onClick)
+            .semantics { contentDescription = label }
+            .padding(horizontal = 12.dp).then(modifier),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (busy) androidx.compose.material3.CircularProgressIndicator(Modifier.size(14.dp), color = K.Primary, strokeWidth = 2.dp)
+        Text("RAW", color = K.OnSurface, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+    }
+    Wire()
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun NodeChip(n: GradeNode, selected: Boolean, onClick: () -> Unit, onLong: () -> Unit, cacheText: String? = null) {
+private fun NodeChip(n: GradeNode, place: Int, selected: Boolean, onClick: () -> Unit, onLong: () -> Unit, cacheText: String? = null) {
     val src = remember { MutableInteractionSource() }
-    // selected: rounder and in the container color – shape and color show the selection
+    // selected: rounder and in the accent color – shape and color show the selection
     val r by animateDpAsState(if (selected) 22.dp else 14.dp, spring(0.55f, 600f), label = "nr")
     val pad by animateDpAsState(if (selected) 16.dp else 12.dp, spring(0.55f, 600f), label = "np")
-    val bg by animateColorAsState(if (selected) K.PrimaryContainer else K.SurfaceHigh, label = "nb")
-    val fg = if (selected) K.PrimarySoft else K.OnSurface
+    val bg by animateColorAsState(if (selected) K.Primary else K.SurfaceHigh, label = "nb")
+    val fg = if (selected) K.OnPrimary else K.OnSurface
     val weight = if (selected) FontWeight.Bold else FontWeight.SemiBold
     Row(
         Modifier.pressPop(src, 0.92f).graphicsLayer { alpha = if (n.enabled) 1f else 0.45f }
@@ -667,11 +682,12 @@ private fun NodeChip(n: GradeNode, selected: Boolean, onClick: () -> Unit, onLon
             .testTag("node:${n.id}"),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text("${n.id}", color = if (selected) fg else K.OnSurfaceVar, fontSize = 13.sp, fontWeight = weight, style = TextStyle(fontFeatureSettings = "tnum"))
+        // (its place in the chain: the numbers run in order whatever was added or removed)
+        Text("$place", color = if (selected) fg else K.OnSurfaceVar, fontSize = 13.sp, fontWeight = weight, style = TextStyle(fontFeatureSettings = "tnum"))
         Text(n.label.ifBlank { Str.t(if (n.isNeutral) R.string.colorpage_node_neutral else R.string.colorpage_node_default_label) }.let(Str::name),
             color = fg, fontSize = 13.sp, fontWeight = weight, maxLines = 1)
         // the node cache: status (cached / caching 40 % / queued)
-        if (cacheText != null) Text(cacheText, color = K.Teal, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1, modifier = Modifier.testTag("nodeCache:${n.id}"))
+        if (cacheText != null) Text(cacheText, color = if (selected) K.OnPrimary else K.Teal, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1, modifier = Modifier.testTag("nodeCache:${n.id}"))
     }
 }
 
@@ -696,6 +712,8 @@ private fun NodeTools(
         scope.launch { gs.endLive() }
     }
     var wbPicking by remember { mutableStateOf(false) }
+    // the log curve the clip's camera says it recorded in (e.g. Panasonic V-Log): OpenDRT and film start from it
+    val logHint = se.gendut.klipp.engine.CameraLog.of(current.uri)
     // Klipp Lab: previews for the LUT browser – the frame at the playhead (small), graded with each LUT in this node
     val lutTick = remember(current) { derivedStateOf { (current.srcAt(state.playhead) * 2).roundToInt() } }.value
     val lutFrame by produceState<Bitmap?>(null, current.uri, lutTick, editor, state.playing) {
@@ -879,8 +897,9 @@ private fun NodeTools(
                             }
                         }
                     })
-                    3 -> NodeLutEditor(node, onLive = ::live, onCommit = ::commit, onImport = onImportLut, preview = lutPreview,
-                        filmBefore = node.film?.effectsOnly == false || gs.of(current.id).nodes.takeWhile { it.id != node.id }.any { it.film?.effectsOnly == false && !it.isNeutral })
+                    3 -> NodeLutEditor(node, onLive = ::live, onCommit = ::commit, onImport = onImportLut, preview = lutPreview, logHint = logHint,
+                        filmBefore = node.film?.effectsOnly == false || gs.of(current.id).nodes.takeWhile { it.id != node.id }.any { it.film?.effectsOnly == false && !it.isNeutral },
+                        drtIgnored = ClipGrade.drtIgnored(gs.of(current.id), node.id))
                     6 -> FilmEditor(node, onCommit = ::commit,
                         // Klipp Lab: paused, a dragged film control also sets the node live, so the still on the picture
                         // shows it – over a pre-rendered part the player plays the rendered file and showed nothing
@@ -892,7 +911,7 @@ private fun NodeTools(
                             if (held != null) { gs.liveNode(current.id, held); gs.previewNode(current.id, held) }
                             else { gs.liveNode(current.id, node); gs.previewNode(current.id, node); scope.launch { gs.endLive() } }
                         },
-                        clipInput = gs.of(current.id).let { g -> g.ei?.input ?: g.nodes.firstNotNullOfOrNull { it.drt }?.input ?: rawOut })
+                        clipInput = gs.of(current.id).let { g -> g.ei?.input ?: g.nodes.firstNotNullOfOrNull { it.drt }?.input ?: rawOut }, logHint = logHint)
                     4 -> QualifierEditor(current.id, node, gs, onLive = ::live, onCommit = ::commit, onPick = {
                         if (gs.pick != null) { gs.pick = null; return@QualifierEditor }
                         val clip = current
@@ -907,8 +926,6 @@ private fun NodeTools(
                         }
                     })
                     5 -> Column {
-                        // the window follows over time: the playhead for the clip, with the tracked stretch marked
-                        ClipScrubber(state, current, node.win.takeIf { it.on }?.track?.let { it.t0..it.end }, Modifier.padding(bottom = 6.dp))
                         WindowEditor(current.id, node, gs, onLive = ::live, onCommit = ::commit, colorClip = current, playhead = { state.playhead }, seek = { state.playing = false; state.playhead = it })
                     }
                     else -> Flush {
@@ -931,6 +948,41 @@ private fun NodeTools(
                 }
             }
         }
+    }
+}
+
+/**
+ * Previews for the LUT browser: the frame at the playhead (small) graded with each LUT in node [nodeId] of the clip
+ * (null while [active] is false or playback runs). The grade without that node's LUT is the base, so choosing another
+ * LUT doesn't redraw the previews.
+ */
+@Composable
+internal fun rememberLutPreview(state: EditorState, gs: GradeState, current: ColorClip, nodeId: Int, active: Boolean): LutPreview? {
+    val ctx = LocalContext.current
+    val lutTick = remember(current) { derivedStateOf { (current.srcAt(state.playhead) * 2).roundToInt() } }.value
+    val lutFrame by produceState<Bitmap?>(null, current.uri, lutTick, active, state.playing) {
+        if (!active || state.playing) return@produceState
+        val uri = current.uri ?: return@produceState
+        val f = Frames.load(ctx, uri, current.srcAt(state.playhead), exact = false) ?: return@produceState
+        value = withContext(Dispatchers.Default) {
+            val b = f.asAndroidBitmap()
+            Bitmap.createScaledBitmap(b, 192, (192f * b.height / b.width).roundToInt().coerceAtLeast(1), true)
+        }
+    }
+    val lutBase = gs.of(current.id).let { g -> g.copy(nodes = g.nodes.map { if (it.id == nodeId) it.copy(lut = null, lutMix = 1f) else it }) }
+    return remember(lutFrame, lutBase, nodeId) {
+        val frame = lutFrame ?: return@remember null
+        val sec = current.srcAt(state.playhead)
+        val gate = kotlinx.coroutines.sync.Semaphore(2)
+        val p: LutPreview = { lut ->
+            gate.withPermit {
+                withContext(Dispatchers.Default) {
+                    val g = lutBase.copy(nodes = lutBase.nodes.map { if (it.id == nodeId) it.copy(lut = lut, lutMix = 1f) else it })
+                    runCatching { g.at(sec).applyTo(frame).asImageBitmap() }.getOrNull()
+                }
+            }
+        }
+        p
     }
 }
 
@@ -1018,7 +1070,8 @@ private fun ColorMore(
     val ctx = LocalContext.current
     val names = listOf(stringResource(R.string.colorpage_gallery), stringResource(R.string.colorpage_clip_grade), stringResource(R.string.colorpage_tab_timeline))
     val tags = listOf("lower:gallery", "lower:grade", "colorTab:timeline")
-    Column(Modifier.fillMaxSize()) {
+    // (pulled down it closes, as Done)
+    Column(Modifier.fillMaxSize().pullDownToClose(hostSlides = false) { haptics.tick(); onDone() }) {
         SheetHeader(names[tab], onDone = onDone)
         ConnectedToggleGroup(names, tab, { setTab(it) }, Modifier.padding(horizontal = 12.dp).fillMaxWidth(), height = 44.dp, tag = { tags[it] })
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).testTag("colorScroll").padding(top = 8.dp, bottom = LocalBarSpace.current + 26.dp)) {
@@ -1095,8 +1148,10 @@ fun ColorViewerTools(
             grabStill(ctx, clip, state.playhead, bare, se.gendut.klipp.engine.Look.NONE)?.let { gs.compareImage = it.asImageBitmap() }
         }
     }
+    // (simple mode: compare and full screen – the scopes are advanced mode's)
+    val simple = state.simple
     Box(modifier.fillMaxSize()) {
-        if (gs.scopeKind > 0 && clip != null) Scopes(clip, state, gs, gs.scopeKind, look, Modifier.align(Alignment.TopStart).padding(8.dp).fillMaxWidth(0.48f).fillMaxHeight(0.62f))
+        if (gs.scopeKind > 0 && clip != null && !simple) Scopes(clip, state, gs, gs.scopeKind, look, Modifier.align(Alignment.TopStart).padding(8.dp).fillMaxWidth(0.48f).fillMaxHeight(0.62f))
         // (the dropper has the whole picture while it picks)
         if (gs.pick == null) {
             Row(Modifier.align(Alignment.BottomStart).padding(start = 8.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1106,7 +1161,7 @@ fun ColorViewerTools(
                     else if (clip != null) { gs.compareImage = null; gs.wipe = 0.5f; gs.compare = Still(Still.ORIGINAL, clip.name, 0L, ClipGrade()) }
                 }
                 var open by remember { mutableStateOf(false) }
-                Box {
+                if (!simple) Box {
                     ViewerChip(stringResource(R.string.design_color_scope), Ic.Scope, gs.scopeKind > 0 || open, "scopes") { haptics.tick(); open = true }
                     androidx.compose.material3.DropdownMenu(
                         expanded = open, onDismissRequest = { open = false },
@@ -1147,8 +1202,8 @@ fun ColorViewerTools(
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 private fun ViewerChip(label: String, icon: ImageVector, on: Boolean, tag: String, onClick: () -> Unit) {
     val src = remember { MutableInteractionSource() }
-    val bg by animateColorAsState(if (on) K.PrimaryContainer else Color(0xB20F1012), label = "vc")
-    val fg = if (on) K.PrimarySoft else Color.White
+    val bg by animateColorAsState(if (on) K.Primary else Color(0xB20F1012), label = "vc")
+    val fg = if (on) K.OnPrimary else Color.White
     Box(
         Modifier.pressPop(src, 0.9f).height(44.dp).combinedClickable(interactionSource = src, indication = null, role = Role.Button,
             onLongClick = onLongHelp17u(label, Help17uText.of(tag)), onClick = onClick).testTag(tag),
@@ -1166,9 +1221,10 @@ private fun ViewerChip(label: String, icon: ImageVector, on: Boolean, tag: Strin
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun NodeMenuRow(label: String, onClick: () -> Unit) {
+private fun NodeMenuRow(label: String, tag: String? = null, onClick: () -> Unit) {
     Text(label, color = K.OnSurface, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).combinedClickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 14.dp))
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).combinedClickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 14.dp)
+            .then(if (tag != null) Modifier.testTag(tag) else Modifier))
 }
 
 /** One of the wheel's ranges: its name, the wheel's value and how the node gets a new one. */
@@ -1272,9 +1328,10 @@ private fun WheelMode(label: String, on: Boolean, first: Boolean, tag: String, o
 private fun RangeButton(label: String, w: Wheel, on: Boolean, modifier: Modifier, help: String? = null, onClick: () -> Unit) {
     val src = remember { MutableInteractionSource() }
     val r by animateDpAsState(if (on) 28.dp else 12.dp, spring(0.55f, 600f), label = "rr")
-    val bg by animateColorAsState(if (on) K.PrimaryContainer else K.SurfaceHigh, label = "rb")
-    val fg = if (on) K.PrimarySoft else K.OnSurface
-    val ring = if (on) K.Primary else K.Outline
+    val bg by animateColorAsState(if (on) K.Primary else K.SurfaceHigh, label = "rb")
+    val fg = if (on) K.OnPrimary else K.OnSurface
+    // (on the accent the ring is in the accent's ink – the accent itself would not show)
+    val ring = if (on) K.OnPrimary else K.Outline
     Row(
         modifier.fillMaxWidth().pressPop(src, 0.94f).clip(RoundedCornerShape(r)).background(bg)
             .combinedClickable(interactionSource = src, indication = null, role = Role.Tab, onLongClick = onLongHelp17u(label, help), onClick = onClick).semantics { selected = on }
@@ -1289,7 +1346,7 @@ private fun RangeButton(label: String, w: Wheel, on: Boolean, modifier: Modifier
         // a long name shrinks to the button's width instead of being cut
         BasicText(
             label, color = { fg }, maxLines = 1,
-            style = TextStyle(fontSize = 11.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.SemiBold),
+            style = TextStyle(fontSize = 11.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.SemiBold, fontFamily = Type.Plain),
             autoSize = TextAutoSize.StepBased(8.sp, 11.sp, 0.5.sp), modifier = Modifier.weight(1f),
         )
     }
@@ -1300,8 +1357,8 @@ private fun RangeButton(label: String, w: Wheel, on: Boolean, modifier: Modifier
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 private fun FlatButton(label: String, icon: ImageVector, on: Boolean, modifier: Modifier, onClick: () -> Unit, help: String? = null) {
     val src = remember { MutableInteractionSource() }
-    val bg by animateColorAsState(if (on) K.PrimaryContainer else K.SurfaceHigh, label = "fb")
-    val fg = if (on) K.PrimarySoft else K.OnSurface
+    val bg by animateColorAsState(if (on) K.Primary else K.SurfaceHigh, label = "fb")
+    val fg = if (on) K.OnPrimary else K.OnSurface
     Row(
         modifier.pressPop(src, 0.94f).height(44.dp).clip(RoundedCornerShape(14.dp)).background(bg)
             .combinedClickable(interactionSource = src, indication = null, role = Role.Button, onLongClick = onLongHelp17u(label, help), onClick = onClick).padding(horizontal = 8.dp),
@@ -1310,8 +1367,8 @@ private fun FlatButton(label: String, icon: ImageVector, on: Boolean, modifier: 
         Icon(icon, null, tint = fg, modifier = Modifier.size(18.dp))
         BasicText(
             label, color = { fg }, maxLines = 1,
-            style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
-            autoSize = TextAutoSize.StepBased(9.sp, 13.sp, 0.5.sp), modifier = Modifier.weight(1f, fill = false),
+            style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.SemiBold, fontFamily = Type.Plain),
+            autoSize = TextAutoSize.StepBased(9.sp, 14.sp, 0.5.sp), modifier = Modifier.weight(1f, fill = false),
         )
     }
 }
@@ -1436,12 +1493,12 @@ fun CurvesEditor(n: GradeNode, onLive: (GradeNode) -> Unit, onCommit: (GradeNode
                 val on = mode == k
                 val used = if (k < 0) n.hasCurves else !n.hsl[HslKind.entries[k]].isNeutral
                 Box(
-                    Modifier.height(44.dp).clip(RoundedCornerShape(if (on) 22.dp else 12.dp)).background(if (on) K.PrimaryContainer else K.SurfaceHigh)
+                    Modifier.height(44.dp).clip(RoundedCornerShape(if (on) 22.dp else 12.dp)).background(if (on) K.Primary else K.SurfaceHigh)
                         .clickable(role = Role.Tab) { if (!on) haptics.tick(); mode = k }.semantics { selected = on }
                         .padding(horizontal = 14.dp).testTag("curveMode:$k"),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(stringResource(l) + if (used && !on) " •" else "", color = if (on) K.PrimarySoft else K.OnSurface, fontSize = 13.sp,
+                    Text(stringResource(l) + if (used && !on) " •" else "", color = if (on) K.OnPrimary else K.OnSurface, fontSize = 13.sp,
                         fontWeight = if (on) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
                 }
             }

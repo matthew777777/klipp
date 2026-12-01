@@ -69,7 +69,10 @@ object Ic {
     val Razor = shifted("razor", 0.5f, 0f, "M6 3a3 3 0 1 0 0.01 0", "M6 15a3 3 0 1 0 0.01 0", "M8.5 7.5L20 18", "M8.5 16.5L20 6")
     val Plus = stroke("plus", "M12 5v14", "M5 12h14")
     val Media = stroke("media", "M6 5h12a3 3 0 013 3v8a3 3 0 01-3 3H6a3 3 0 01-3-3V8a3 3 0 013-3z", "M3 9h18")
-    val Edit = stroke("edit", "M4 7h16", "M4 12h16", "M4 17h16")
+    /** Overwrite (the source monitor's edit buttons): the lines the edit page had. */
+    val Overwrite = stroke("overwrite", "M4 7h16", "M4 12h16", "M4 17h16")
+    /** The edit page: clips on two tracks of a timeline (three lines read as a menu). */
+    val Edit = stroke("edit", "M4.5 5H10.5A1.5 1.5 0 0 1 12 6.5V8.5A1.5 1.5 0 0 1 10.5 10H4.5A1.5 1.5 0 0 1 3 8.5V6.5A1.5 1.5 0 0 1 4.5 5Z", "M16.5 5H19.5A1.5 1.5 0 0 1 21 6.5V8.5A1.5 1.5 0 0 1 19.5 10H16.5A1.5 1.5 0 0 1 15 8.5V6.5A1.5 1.5 0 0 1 16.5 5Z", "M8.5 14H15.5A1.5 1.5 0 0 1 17 15.5V17.5A1.5 1.5 0 0 1 15.5 19H8.5A1.5 1.5 0 0 1 7 17.5V15.5A1.5 1.5 0 0 1 8.5 14Z")
     /** A pencil: writing by hand. */
     val Pencil = stroke("pencil", "M4 20l1-5L16 4l4 4L9 19z", "M13.5 6.5l4 4")
     val Color_ = stroke("color", "M12 3a9 9 0 1 0 0.01 0", "M12 3v18")
@@ -82,6 +85,16 @@ object Ic {
     val Marker = stroke("marker", "M6 3h12v13l-6 5-6-5z")
     val Magnet = shifted("magnet", 0f, 1.5f, "M5 3h4v8a3 3 0 006 0V3h4v8a7 7 0 01-14 0z", "M5 7h4", "M15 7h4")
     val Link = stroke("link", "M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1", "M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1-1")
+    /** A link broken in two (a disconnected clip). */
+    val Unlink = stroke("unlink", "M9 15l-1.5 1.5a3.5 3.5 0 01-5-5L4 10", "M15 9l1.5-1.5a3.5 3.5 0 015 5L20 14", "M8 3v3", "M3 8h3", "M16 21v-3", "M21 16h-3")
+    /** Four ways (the position tool). */
+    val Position = stroke("position", "M12 3v18", "M3 12h18", "M9 6l3-3 3 3", "M9 18l3 3 3-3", "M6 9l-3 3 3 3", "M18 9l3 3-3 3")
+    /** The storyline with a clip hanging above it (the magnetic timeline). */
+    val Storyline = shifted("storyline", 0f, 1f, "M3 16h18", "M7 6h7v4H7z", "M10 10v6")
+    /** Up out of the storyline (lift). */
+    val LiftUp = shifted("liftUp", 0f, -0.5f, "M12 17V5", "M7 10l5-5 5 5", "M5 20h14")
+    /** Down into the storyline (overwrite to primary). */
+    val DropDown = stroke("dropDown", "M12 4v12", "M7 11l5 5 5-5", "M5 20h14")
     val Crop = stroke("crop", "M6 2v16h16", "M2 6h16v16")
     val Mic = stroke("mic", "M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z", "M5 11a7 7 0 0 0 14 0", "M12 18v3", "M9 21h6")
     val Check = stroke("check", "M5 12l5 5 9-10")
@@ -97,6 +110,8 @@ object Ic {
     val Speed = stroke("speed", "M12 5a8 8 0 1 0 0.01 0", "M12 13l4-4", "M10 3h4")
     val Sliders = stroke("sliders", "M4 7h10", "M18 7h2", "M16 5v4", "M4 17h4", "M12 17h8", "M10 15v4")
     val Fade = stroke("fade", "M3 19L12 5l9 14", "M7.5 12h9")
+    /** A transition between two clips: two halves meeting at the edit point (a bow tie). */
+    val Transition = stroke("transition", "M4 6l8 6-8 6z", "M20 6l-8 6 8 6z")
     val Subs = stroke("subs", "M4 6h16v12H4z", "M7 14h4", "M13 14h4", "M7 11h10")
     val Stopwatch = stroke("stopwatch", "M12 7a7 7 0 1 0 0.01 0", "M12 14V10", "M10 3h4", "M12 3v4")
     val KfPrev = shifted("kfprev", 0.5f, 0f, "M14 7l-5 5 5 5")
@@ -120,6 +135,9 @@ object Ic {
     val Layers = shifted("layers", 0f, 0.5f, "M12 4l9 5-9 5-9-5z", "M3 14l9 5 9-5")
     val Reset = stroke("reset", "M4 12a8 8 0 1 0 2.3-5.7", "M4 4v4h4")
     val Target = stroke("target", "M12 4a8 8 0 1 0 0.01 0", "M12 2v4", "M12 18v4", "M2 12h4", "M18 12h4", "M12 11a1 1 0 1 0 0.01 0")
+    /** A face (head outline, eyes, smile) – face following. */
+    val Face = stroke("face", "M12 3a8 9 0 1 0 0.01 0", "M9 10.5v0.5", "M15 10.5v0.5", "M9 15.5c1.8 1.5 4.2 1.5 6 0")
+    val Person = stroke("person", "M12 3.5a3.5 3.5 0 1 0 0.01 0", "M5 21v-2a7 7 0 0 1 14 0v2")
     val Waveform = stroke("waveform", "M3 5v14h18", "M6 14l3-6 3 8 3-10 3 6")
     val Parade = stroke("parade", "M3 5v14h18", "M7 9v7", "M12 7v9", "M17 11v5")
     val Vectorscope = stroke("vectorscope", "M12 3a9 9 0 1 0 0.01 0", "M12 7v10", "M7 12h10")
@@ -143,6 +161,8 @@ object Ic {
         "grid", "M5 3h4a2 2 0 012 2v4a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2z", "M15 3h4a2 2 0 012 2v4a2 2 0 01-2 2h-4a2 2 0 01-2-2V5a2 2 0 012-2z",
         "M5 13h4a2 2 0 012 2v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4a2 2 0 012-2z", "M15 13h4a2 2 0 012 2v4a2 2 0 01-2 2h-4a2 2 0 01-2-2v-4a2 2 0 012-2z",
     )
+    /** Rows with a dot each: a list. */
+    val ListView = stroke("listview", "M9 6h11", "M9 12h11", "M9 18h11", "M4.5 6h0.01", "M4.5 12h0.01", "M4.5 18h0.01")
     /** A picture split in two: compare. */
     val Compare = stroke("compare", "M5 5h14a2 2 0 012 2v10a2 2 0 01-2 2H5a2 2 0 01-2-2V7a2 2 0 012-2z", "M12 3v18")
     /** A wave: the scopes. */

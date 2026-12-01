@@ -44,9 +44,12 @@ version 3 is what Klipp offers for the whole. No third-party license or notice w
 | Material | License | Notices |
 |---|---|---|
 | Title fonts (`app/src/main/assets/fonts`, 33 families; the 8 with a Reserved Font Name unmodified) | SIL OFL 1.1, two families Apache-2.0 | `OFL.txt` / `LICENSE.txt` (+ `CHANGES.txt`) in each folder; the audit and decision: `docs/licensing-fonts.md` |
+| Interface fonts (`app/src/main/res/font`: Google Sans Flex for all text, Roboto Flex at weight 1000 for the large headings – Latin subsets with limited or fixed axes, made by `tools/fonts/make_ui_fonts.py`; no Reserved Font Name) | SIL OFL 1.1 | `LICENSES/third-party/interface-fonts/` (both `OFL.txt`, Google's `TRADEMARKS.md`, `SOURCE.txt` with the source commit, the changes and the checksums) |
 | Fonts compiled into the engine (FilmCraft: Inter ×5, JetBrains Mono, Noto Serif – byte-identical, unmodified) | SIL OFL 1.1 | `LICENSES/third-party/filmcraft/OFL-*.txt` |
 | spektrafilm tables (`app/src/main/assets/spektrafilm`) | CC BY-SA 4.0 for what encodes the profiles; the KG3 spectrum as part of spektrafilm's data (open questions, A2) | `SPEKTRAFILM_LICENSE.txt` (unchanged), `CHANGELOG.txt` (what Klipp changed) |
 | Silero VAD model (`assets/silero-vad-v6.2.0.bin`) | MIT | `LICENSES/third-party/silero-vad/` |
+| MediaPipe Face Landmarker model (`assets/face_landmarker.task`, SHA-256 pinned) | Apache-2.0 | `LICENSES/third-party/mediapipe/SOURCE.txt` |
+| EfficientDet-Lite0 object detection model (`assets/efficientdet_lite0.tflite`, SHA-256 pinned) | Apache-2.0 | `LICENSES/third-party/mediapipe/SOURCE.txt` |
 | Speech models and sound packs downloaded at run time | per source – see `THIRD_PARTY.md`; pinned by SHA-256 (models now, sound packs once `sounds-1` is published) | shown in the app |
 
 The GPL does not cover these files; they ship beside the program ("aggregate", GPL-3.0 §5) under their own terms,
@@ -59,11 +62,34 @@ The release APK contains, under `assets/licenses/` (copied from `LICENSES/` at b
 - the GPL-3.0 text, Apache-2.0, MPL-2.0 and the other license texts in `LICENSES/texts/`;
 - every Rust crate's own license files (`LICENSES/third-party/rust/<crate>-<version>/`), FilmCraft's and
   craft-libs' `NOTICE`, the engine's font licenses, whisper.cpp's `LICENSE`/`AUTHORS` and the notice embedded in a
-  compiled ggml file, libc++'s LLVM notice;
+  compiled ggml file, FFmpeg's `COPYING.LGPLv2.1`, `LICENSE.md` and `SOURCE.txt` (with the IJG credit), libc++'s LLVM
+  notice, MediaPipe's `NOTICE` (Apache-2.0 §4(d));
 - `inventory.json`, which the app's license screen reads.
 
 The fonts' and spektrafilm's license files ship in their own asset folders. Symphonia (MPL-2.0): the APK says where
 its source is (crates.io, and Klipp's source package) – MPL-2.0 §3.2(a).
+
+## FFmpeg (LGPL) in the ProRes import
+
+`lib/arm64-v8a/libklipp_prores.so` is Klipp's ProRes import: Klipp's JNI wrapper (`tools/ffmpeg/klipp_prores.c`,
+`prores_core.h` – Klipp's own code) linked statically with a minimal FFmpeg (only the ProRes decoder, the PCM decoders,
+the MOV demuxer and the MOV muxer). FFmpeg is **LGPL-2.1-or-later**; it is configured without `--enable-gpl`,
+`--enable-nonfree` and `--enable-version3`, so no GPL or non-free FFmpeg code is in it. LGPL-2.1-or-later code may be
+combined with Klipp's GPL-3.0 (LGPL-2.1 §3 lets it be used under the GPL; version 3 of the GPL is compatible), and the
+whole stays offered under GPL-3.0-only.
+
+What the LGPL asks of a statically linked binary, and how it is met:
+
+- **The library's source**: the unmodified release tarball `ffmpeg-9.0.2.tar.xz`, pinned by SHA-256 in
+  `tools/ffmpeg/build.sh`, is put in every source package (`third_party-sources/ffmpeg/`) together with the build script.
+- **Relinking with a modified FFmpeg** (LGPL-2.1 §6): Klipp's complete source is published, and
+  `tools/ffmpeg/build.sh` rebuilds `libklipp_prores.so` from any FFmpeg tree (`FFMPEG_TARBALL`, or edit
+  `FFMPEG_VERSION`/`FFMPEG_SHA256`). A user can replace the library in their own build of the app; it is reached only
+  through its JNI functions (`engine/ProResNative.kt`).
+- **Notices**: `COPYING.LGPLv2.1`, FFmpeg's `LICENSE.md` and `CREDITS`, and `SOURCE.txt` (version, configuration, where
+  the source is, the Independent JPEG Group credit that `libavcodec/jrevdct.c` asks for) ship in the APK under
+  `assets/licenses/third-party/ffmpeg/`; the About screen lists FFmpeg from the inventory.
+- `inventory.py check` fails when `tools/ffmpeg/build.sh` builds another FFmpeg version than the reviewed entry.
 
 ## Keeping it right
 

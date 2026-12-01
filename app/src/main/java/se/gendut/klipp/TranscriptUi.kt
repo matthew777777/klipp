@@ -17,7 +17,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -70,10 +69,10 @@ fun TranscriptView(controller: ProjectController, state: EditorState, modifier: 
             // (scrolls, and ends clear of the dock that lies over the page's bottom)
             val pick = rememberSpeechPick()
             Text(stringResource(if (redo) R.string.transcript_redo_hint else R.string.transcript_empty), color = K.OnSurfaceVar, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
-            SpeechPicker(pick, "tx")
+            SpeechPicker(pick, "tx", words = true)
             val model = pick.model
             val ready = remember(model, ac.modelRevision, ac.running) { SpeechModels.ready(ctx, model) }
-            if (!ready) PillButton(stringResource(R.string.titleui_download_model, model.bytes / 1_000_000), { haptics.confirm(); ac.download(ctx, model) },
+            if (!ready) PillButton(stringResource(R.string.titleui_download_model, ac.downloadBytes(ctx, model, pick.language) / 1_000_000), { haptics.confirm(); ac.downloadForWords(ctx, model, pick.language) },
                 Modifier.padding(horizontal = 14.dp, vertical = 6.dp).testTag("tx:download"), icon = Ic.Download, filled = false)
             else PillButton(stringResource(R.string.transcript_transcribe), { haptics.confirm(); redo = false; ac.transcript(ctx, controller, model, pick.language) },
                 Modifier.padding(horizontal = 14.dp, vertical = 6.dp).testTag("tx:start"), icon = Ic.Transcript)
@@ -83,7 +82,7 @@ fun TranscriptView(controller: ProjectController, state: EditorState, modifier: 
             if (sel != null) {
                 // what the delete does, before it is done
                 val cut = transcriptCut(t.words[sel.first].start.toFloat(), t.words[sel.last].end.toFloat(), FRAME,
-                    state.clips, state.trackStates, state.targetVideo, state.targetAudio, state.captions)
+                    state.clips, state.trackStates, state.targetVideo, state.targetAudio, state.captions, state.tracks)
                 TranscriptCutInfo(cut)
                 FlowRow(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     PillButton(pluralStringResource(R.plurals.transcript_delete_words, sel.count(), sel.count()), {
