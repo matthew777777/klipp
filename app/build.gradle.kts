@@ -45,8 +45,8 @@ android {
         applicationId = "se.gendut.klipp"
         minSdk = 29
         targetSdk = 36
-        versionCode = 114
-        versionName = "0.23.0-alpha.5"
+        versionCode = 115
+        versionName = "0.23.0-alpha.6"
         ndk { abiFilters += "arm64-v8a" }
         // speech recognition is always built optimized (the debug build's -O0 would be tens of times slower)
         externalNativeBuild { cmake { arguments += listOf("-DCMAKE_BUILD_TYPE=Release", "-DANDROID_STL=c++_shared") } }
@@ -114,11 +114,19 @@ android {
     // Klipp's plus the fork's release number N: versionName <Klipp's>-17u.N, versionCode <Klipp's> * 100 + N (as in Rawr
     // 17U). Kept in this one block so Klipp's own lines merge unchanged.
     val klipp17u = 1
+    // Which app the build is (as Rawr 17U's): the release (a v*-17u.N tag) is Klipp Lab; the public debug build (each push
+    // to xiaomi-17u, -Pklipp17uKind=debug) is Klipp Lab Debug; a private test build (-Pklipp17uKind=test) is Klipp Lab
+    // Test - each with its own id, installed side by side, its projects its own
+    val kind17u = providers.gradleProperty("klipp17uKind").orNull
     defaultConfig {
         applicationId = "x17u.klipp.editor"
         versionCode = versionCode!! * 100 + klipp17u
         versionNameSuffix = "-17u.$klipp17u"
         manifestPlaceholders["appLabel"] = "Klipp Lab"
+        when (kind17u) {
+            "test" -> { applicationIdSuffix = ".test"; versionNameSuffix = "-17u.$klipp17u-test"; manifestPlaceholders["appLabel"] = "Klipp Lab Test" }
+            "debug" -> { applicationIdSuffix = ".debug"; versionNameSuffix = "-17u.$klipp17u-debug"; manifestPlaceholders["appLabel"] = "Klipp Lab Debug" }
+        }
     }
     packaging {
         // cargo ndk also copies DeepFilterNet's own cdylib (libdf-<hash>.so) into jniLibs; its code is linked into
@@ -208,6 +216,28 @@ abstract class LicenseAssets : DefaultTask() {
     }
 }
 val licenseAssets = tasks.register<LicenseAssets>("licenseAssets") { licenses.set(rootProject.layout.projectDirectory.dir("LICENSES")) }
+
+/**
+ * The native libraries built outside Gradle (app/src/main/jniLibs is not in the repository): the engine bridge (cargo
+ * ndk in rust/) and the ProRes import (tools/ffmpeg/build.sh). A release without one of them still builds, installs and
+ * runs, and fails only when the feature is used – 0.22.1 and 0.23.0-alpha.4/alpha.5 went out without the ProRes import.
+ * So a release build stops here instead.
+ */
+abstract class CheckNativeLibs : DefaultTask() {
+    @get:Input abstract val names: ListProperty<String>
+    @get:Internal abstract val dir: DirectoryProperty
+    @TaskAction fun check() {
+        val missing = names.get().filter { !dir.file(it).get().asFile.isFile }
+        if (missing.isNotEmpty()) throw GradleException(
+            "Missing from app/src/main/jniLibs/arm64-v8a: ${missing.joinToString()} – build them first " +
+                "(libklipp_bridge.so: cargo ndk in rust/, see README; libklipp_prores.so: tools/ffmpeg/build.sh)")
+    }
+}
+val checkNativeLibs = tasks.register<CheckNativeLibs>("checkNativeLibs") {
+    names.set(listOf("libklipp_bridge.so", "libklipp_prores.so"))
+    dir.set(layout.projectDirectory.dir("src/main/jniLibs/arm64-v8a"))
+}
+tasks.matching { it.name == "preReleaseBuild" }.configureEach { dependsOn(checkNativeLibs) }
 
 /**
  * MediaPipe Tasks sends usage statistics (the app's id and version, the task, its running times) to Google through the

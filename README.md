@@ -4,8 +4,8 @@
 > `xiaomi-17u` branch. It installs beside Klipp as **Klipp Lab** (`x17u.klipp.editor`). Built and tested on a Xiaomi
 > 17 Ultra; runs on any 64-bit Android 10+ phone. Issues with the fork's own features go here, not to Klipp.
 
-**⬇️ [Latest release](https://github.com/utalpt/klipp/releases/latest)** · [latest test build](https://github.com/utalpt/klipp/releases/download/debug/klipp17u-debug.apk)
-(each installs over the previous one) · 📝 [Changelog](CHANGELOG-17U.md)
+**⬇️ [Latest release](https://github.com/utalpt/klipp/releases/latest)** · [latest debug build](https://github.com/utalpt/klipp/releases/download/debug/klipp17u-debug.apk)
+(the debug build is its own app, Klipp Lab Debug, installed beside the release with its own projects) · 📝 [Changelog](CHANGELOG-17U.md)
 
 ## 🧪 What Klipp Lab adds
 
@@ -50,6 +50,7 @@ Its focus: **log video, RAW video and HDR** from phone cameras, graded and expor
 - 🔁 **Loop button** under the picture: at the film's end, playback starts again from the start
 - 📥 **Import:** Sort (newest, oldest, name, length, size), Pictures, pull down to refresh, delete files from the phone
 - 🎞️ **CineForm import** (GoPro's CFHD in MOV, YUV 4:2:2) through Klipp's ProRes conversion
+- 🎛️ **Insta360 I-Log** as an input (X6 and Luna; in testing)
 
 ### 📱 App
 
@@ -94,13 +95,13 @@ contributors (MIT), as the Rawr 17U fork uses it.
 CineForm decoded with FFmpeg's CineForm decoder (LGPL-2.1-or-later), added to Klipp's ProRes library.
 
 Methods (our own code, after published work): Malvar, He and Cutler's demosaic (2004); Kim et al.'s Planckian locus
-fit (2002); ITU-R BT.2100 (HLG) and BT.2408 (SDR in HLG).
+fit (2002); ITU-R BT.2100 (HLG) and BT.2408 (SDR in HLG); Insta360's I-Log White Paper (2026).
 
 </details>
 
 ---
 
-*Everything below is Klipp's own README.*
+*Everything below is Klipp's own README (as of Klipp 0.23.0-alpha.6). Where Klipp Lab works differently, the part above applies - above all the RAW import: one RAW tab for .rraw, .mcraw, .CRAW and DNG clips instead of Klipp's MotionCam RAW chip and the Files app, with the develop settings (EI, Develop into) in the Color page's RAW row.*
 
 A multi-track video editor for Android phones, built for touch. A Kotlin/Jetpack Compose app on top of the
 [FilmCraft](https://github.com/storytold/filmcraft) editing engine (Rust, via JNI); playback and export with Media3.

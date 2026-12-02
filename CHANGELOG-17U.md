@@ -9,6 +9,29 @@ The fork's priority: log video, above all from George's camera mods for the Xiao
 other log profiles, HLG out); their Dolby Vision video next. All while staying a general video editor for any phone
 and any footage.
 
+## 0.23.0-alpha.6-17u.1
+
+Based on Klipp 0.23.0-alpha.6.
+
+- Debug builds are their own app: the debug build (from every update of the xiaomi-17u branch) installs as Klipp Lab
+  Debug (x17u.klipp.editor.debug), beside the Klipp Lab release, with its own projects - so trying a debug build no
+  longer replaces the release, and going back to the release no longer needs an uninstall (Android refused it as a
+  downgrade).
+- Settings › About is Klipp Lab's: its name and version, what the fork is, Report a bug / Suggest a feature right under
+  it, links to what Klipp Lab adds, the changelog, the releases and Klipp itself, and a Credits page. The reports open
+  an issue on Klipp Lab's GitHub (Klipp's e-mail address is gone from it), and "Source code of this build" opens this
+  release's tag on the fork - all three pointed to Klipp's repository.
+- Licenses: TinyDNG's LJ92 decoder (MIT, the .rraw frames) is listed with its notice, and FFmpeg's entry names the
+  CineForm decoder.
+- Merged Klipp 0.23.0-alpha.6 (Flabbjaxaren): a release build stops if a native library built outside Gradle (the
+  engine bridge, the ProRes library) is missing - his fix for the same missing ProRes library.
+
+In testing (not yet tried on a real clip - feedback welcome):
+
+- Insta360 I-Log (10-bit, X6 and Luna) as an input for the film and OpenDRT nodes and the clip's EI chip: the curve from
+  Insta360's I-Log White Paper (June 2026) - 0 % at code 93, 18 % at 432, 2200 % at 1023 - with BT.2020 primaries.
+  Picked by hand for now (a clip doesn't say it's I-Log yet).
+
 ## 0.23.0-alpha.5-17u.1
 
 Based on Klipp 0.23.0-alpha.5. Everything below was tested on a Xiaomi 17 Ultra.

@@ -64,6 +64,8 @@ object OpenDrt {
         VIVO("vivo", "vivo Log", 10, M.VIVOWG_TO_XYZ),
         DLOG("dlog", "DJI D-Log", 11, M.DGAMUT_TO_XYZ),
         DLOG2("dlog2", "DJI D-Log2", 12, M.DGAMUT2_TO_XYZ),
+        // Klipp Lab: Insta360's 10-bit I-Log (X6, Luna) - Insta360's I-Log White Paper (June 2026), BT.2020 primaries
+        ILOG("ilog", "Insta360 I-Log", 13, M.REC2020_TO_XYZ),
         SLOG3("slog3", "Sony S-Log3 / S-Gamut3.Cine", 8, M.SGAMUT3CINE_TO_XYZ),
         SLOG3SG("slog3sg", "Sony S-Log3 / S-Gamut3", 8, M.SGAMUT3_TO_XYZ),
         VLOG("vlog", "Panasonic V-Log", 7, M.VGAMUT_TO_XYZ),
@@ -274,6 +276,9 @@ object OpenDrt {
             x >= 0.148314799066323f -> exp2((x - 0.304985337243402f) / 0.059439938321493f) * 0.18f
             else -> (x - 0.148314799066323f) / 2.960935245492250f + 0.028961695254132f
         }
+        // Klipp Lab: Insta360 I-Log (Insta360's I-Log White Paper, June 2026): a straight toe below code 0.154402, then
+        // log10 - 0 % at 0.0905593 (code 93), 18 % at 0.422003 (432), 2200 % at 1.0 (of 1023)
+        13 -> if (x < 0.154402f) (x - 0.09055934f) / 5.77837328f else exp10((x - 0.623992f) / 0.280055f) - 0.01f
         else -> x
     }
     private val DLOG2_H = (475.0 / (Math.pow(2.0, 16.285770761945304) - 1.0)).toFloat()

@@ -42,9 +42,11 @@ class AboutLicensesTest {
     }
 
     @Test fun theSourceLinkIsThisCommitNotMain() {
-        assertEquals("https://github.com/Flabbjaxaren/klipp/tree/0123456789abcdef", LicenseInventory.sourceUrl("0123456789abcdef"))
-        assertEquals("https://github.com/Flabbjaxaren/klipp/tree/0123456789abcdef", LicenseInventory.sourceUrl("0123456789abcdef-dirty"))
-        assertEquals("https://github.com/Flabbjaxaren/klipp", LicenseInventory.sourceUrl("unknown"))
+        // Klipp Lab: a release's tag on the fork, else its public branch
+        assertEquals("https://github.com/utalpt/klipp/tree/v0.23.0-alpha.5-17u.1", LicenseInventory.sourceUrl("0.23.0-alpha.5-17u.1"))
+        assertEquals("https://github.com/utalpt/klipp/tree/v0.21.0-beta.1-17u.2", LicenseInventory.sourceUrl("0.21.0-beta.1-17u.2"))
+        assertEquals("https://github.com/utalpt/klipp/tree/xiaomi-17u", LicenseInventory.sourceUrl("0.23.0-alpha.5-designtest.350-17u.1"))
+        assertEquals("https://github.com/utalpt/klipp/tree/xiaomi-17u", LicenseInventory.sourceUrl(""))
     }
 
     @Test fun aboutLeadsToTheLicensesAndTheGplText() {

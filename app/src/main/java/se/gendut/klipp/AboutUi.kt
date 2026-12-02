@@ -65,12 +65,17 @@ internal object LicenseInventory {
     fun text(c: Context, repoPath: String): String =
         runCatching { c.assets.open(assetPath(repoPath)).bufferedReader().use { it.readText() } }.getOrDefault("")
 
-    /** The source of exactly this build: its commit on GitHub (a "-dirty" build has changes the commit lacks). */
-    fun sourceUrl(commit: String = BuildConfig.GIT_COMMIT): String =
-        commit.removeSuffix("-dirty").takeIf { it.length >= 7 && it != "unknown" }
-            ?.let { "https://github.com/Flabbjaxaren/klipp/tree/$it" } ?: "https://github.com/Flabbjaxaren/klipp"
+    /**
+     * Klipp Lab: the source of this build on the fork (utalpt/klipp) - a release's tag (v<version>, e.g.
+     * v0.23.0-alpha.5-17u.1), else the public branch: a test build is made from a private branch whose commits aren't
+     * public, and Klipp's own repository doesn't have the fork's commits.
+     */
+    fun sourceUrl(version: String = BuildConfigShim.version): String =
+        if (Regex("^\\d+\\.\\d+\\.\\d+(-[a-z]+\\.\\d+)?-17u\\.\\d+$").matches(version)) "$REPO/tree/v$version" else "$REPO/tree/xiaomi-17u"
 
-    const val RELEASES = "https://github.com/Flabbjaxaren/klipp/releases"
+    const val REPO = "https://github.com/utalpt/klipp"
+    const val RELEASES = "$REPO/releases"
+    const val ORIGINAL = "https://github.com/Flabbjaxaren/klipp"
 
     /**
      * A notice for a narrow screen: the lines of a paragraph that a plain-text file wrapped at ~80 columns are joined, so
@@ -97,6 +102,7 @@ internal object LicenseInventory {
 /** Where the About pages are: the top page, the license list, one component, or one text. */
 internal sealed interface AboutStep {
     data object Licenses : AboutStep
+    data object Credits : AboutStep
     data class Feedback(val kind: se.gendut.klipp.Feedback.Kind) : AboutStep
     data class Item(val item: LicenseItem) : AboutStep
     data class Notice(val title: String, val path: String) : AboutStep
@@ -112,6 +118,7 @@ internal class AboutNav {
 internal fun aboutTitle(nav: AboutNav): String? = when (val s = nav.stack.lastOrNull()) {
     null -> null
     AboutStep.Licenses -> stringResource(R.string.about_licenses)
+    AboutStep.Credits -> "Credits"
     is AboutStep.Feedback -> stringResource(if (s.kind == Feedback.Kind.BUG) R.string.about_feedback_bug else R.string.about_feedback_idea)
     is AboutStep.Item -> s.item.name
     is AboutStep.Notice -> s.title
@@ -125,6 +132,9 @@ internal fun AboutPage(nav: AboutNav) {
     when (val s = nav.stack.lastOrNull()) {
         null -> PanelCard(Modifier.padding(top = 8.dp).testTag("about")) { AboutTop(nav) }
         AboutStep.Licenses -> LicensesList(items, nav)
+        AboutStep.Credits -> PanelCard(Modifier.padding(top = 8.dp).testTag("about:creditsPage")) {
+            Text(KlippLabAbout.CREDITS, color = K.OnSurface, fontSize = 14.sp, lineHeight = 20.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+        }
         is AboutStep.Feedback -> PanelCard(Modifier.padding(top = 8.dp).testTag("feedback")) { FeedbackPage(s.kind) }
         is AboutStep.Item -> PanelCard(Modifier.padding(top = 8.dp)) { ItemDetail(s.item, nav) }
         is AboutStep.Notice -> PanelCard(Modifier.padding(top = 8.dp)) { NoticeText(s.path) }
@@ -134,17 +144,24 @@ internal fun AboutPage(nav: AboutNav) {
 @Composable
 private fun ColumnScope.AboutTop(nav: AboutNav) {
     val commit = BuildConfig.GIT_COMMIT
-    Text("Klipp ${BuildConfigShim.version}", color = K.OnSurface, fontSize = 22.sp, lineHeight = 28.sp, fontFamily = Type.Heavy,
+    Text("Klipp Lab ${BuildConfigShim.version}", color = K.OnSurface, fontSize = 22.sp, lineHeight = 28.sp, fontFamily = Type.Heavy,
         modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp).testTag("about:version"))
     SelectionContainer {
         Text(stringResource(R.string.about_build, BuildConfig.VERSION_CODE, commit.take(12) + if (commit.endsWith("-dirty")) "-dirty" else ""),
             color = K.OnSurfaceVar, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp))
     }
+    // Klipp Lab: what the fork is, its pages, and Klipp's
+    val links = LocalUriHandler.current
+    Text(KlippLabAbout.INTRO, color = K.OnSurface, fontSize = 14.sp, lineHeight = 20.sp,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp).testTag("about:fork"))
+    // (reports first: what people come here for most)
+    LinkRow("🐞 " + stringResource(R.string.about_feedback_bug), stringResource(R.string.about_feedback_bug_hint), "about:bug") { nav.stack.add(AboutStep.Feedback(Feedback.Kind.BUG)) }
+    LinkRow("💡 " + stringResource(R.string.about_feedback_idea), stringResource(R.string.about_feedback_idea_hint), "about:idea") { nav.stack.add(AboutStep.Feedback(Feedback.Kind.IDEA)) }
+    for ((title, url, tag) in KlippLabAbout.LINKS) LinkRow(title, url, tag) { runCatching { links.openUri(url) } }
+    LinkRow("🙏 Credits", "Whose work Klipp Lab is built on", "about:credits") { nav.stack.add(AboutStep.Credits) }
     Text(stringResource(R.string.about_copyright), color = K.OnSurface, fontSize = 14.sp, lineHeight = 20.sp,
         modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp).testTag("about:gpl"))
     LinkRow(stringResource(R.string.about_licenses), stringResource(R.string.about_licenses_hint), "about:licenses") { nav.stack.add(AboutStep.Licenses) }
-    LinkRow("🐞 " + stringResource(R.string.about_feedback_bug), stringResource(R.string.about_feedback_bug_hint), "about:bug") { nav.stack.add(AboutStep.Feedback(Feedback.Kind.BUG)) }
-    LinkRow("💡 " + stringResource(R.string.about_feedback_idea), stringResource(R.string.about_feedback_idea_hint), "about:idea") { nav.stack.add(AboutStep.Feedback(Feedback.Kind.IDEA)) }
 }
 
 /**
@@ -165,19 +182,14 @@ private fun ColumnScope.FeedbackPage(kind: Feedback.Kind) {
     LinkRow(stringResource(R.string.about_feedback_github), stringResource(R.string.about_feedback_github_hint), "feedback:github") {
         runCatching { links.openUri(Feedback.githubUrl(kind, info)) }
     }
-    val subject = stringResource(if (kind == Feedback.Kind.BUG) R.string.about_feedback_subject_bug else R.string.about_feedback_subject_idea, BuildConfigShim.version)
-    val body = stringResource(if (kind == Feedback.Kind.BUG) R.string.about_feedback_body_bug else R.string.about_feedback_body_idea, info)
-    val noMail = stringResource(R.string.about_feedback_no_email, Feedback.EMAIL)
-    LinkRow(stringResource(R.string.about_feedback_email), Feedback.EMAIL, "feedback:email") {
-        runCatching { ctx.startActivity(Feedback.emailIntent(subject, body)) }
-            .onFailure { android.widget.Toast.makeText(ctx, noMail, android.widget.Toast.LENGTH_LONG).show() }
-    }
+    // (Klipp Lab: no e-mail row - Klipp's address is Flabbjaxaren's; Klipp Lab's reports go to its GitHub issues)
 }
 
 /** Where bug reports and feature wishes go, and what they carry (the version and the phone – nothing else). */
 internal object Feedback {
     const val EMAIL = "klipp@gendutvideo.com"
-    const val ISSUES = "https://github.com/Flabbjaxaren/klipp/issues/new"
+    // Klipp Lab: the fork's issues (its own features' problems don't go to Klipp)
+    const val ISSUES = "https://github.com/utalpt/klipp/issues/new"
 
     /** The GitHub issue form for each (.github/ISSUE_TEMPLATE); both have an `environment` field the link fills in. */
     enum class Kind(val template: String) { BUG("bug_report.yml"), IDEA("feature_request.yml") }
@@ -186,7 +198,7 @@ internal object Feedback {
         version: String = BuildConfigShim.version, code: Int = BuildConfig.VERSION_CODE, commit: String = BuildConfig.GIT_COMMIT,
         os: String = android.os.Build.VERSION.RELEASE.orEmpty(), api: Int = android.os.Build.VERSION.SDK_INT,
         phone: String = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}",
-    ): String = "Klipp $version (build $code, ${commit.take(12)})\nAndroid $os (API $api)\n$phone"
+    ): String = "Klipp Lab $version (build $code, ${commit.take(12)})\nAndroid $os (API $api)\n$phone"
 
     fun githubUrl(kind: Kind, info: String): String =
         "$ISSUES?template=${kind.template}&environment=" + android.net.Uri.encode(info)
@@ -279,4 +291,33 @@ private fun LinkRow(title: String, hint: String, tag: String, onClick: () -> Uni
             if (hint.isNotBlank()) Text(hint, color = K.OnSurfaceVar, fontSize = 12.sp, lineHeight = 16.sp)
         }
     }
+}
+
+/** Klipp Lab: the About page's own part - what the fork is, its pages, and the credits (as in the README). */
+internal object KlippLabAbout {
+    const val INTRO = "Klipp Lab is a fork of Klipp by Flabbjaxaren, for log video, RAW video and HDR from phone cameras. " +
+        "It installs beside Klipp, and the two apps don't share projects. Problems with Klipp Lab's own features go to " +
+        "Klipp Lab, not to Klipp."
+    val LINKS = listOf(
+        Triple("🧪 What Klipp Lab adds", "${LicenseInventory.REPO}#-what-klipp-lab-adds", "about:adds"),
+        Triple("📝 Changelog", "${LicenseInventory.REPO}/blob/xiaomi-17u/CHANGELOG-17U.md", "about:changelog"),
+        Triple("⬇️ Releases", LicenseInventory.RELEASES, "about:releases17u"),
+        Triple("🎬 Klipp, the original app", LicenseInventory.ORIGINAL, "about:klipp"),
+    )
+    const val CREDITS =
+        "Klipp by Flabbjaxaren, on the FilmCraft engine.\n\n" +
+        "Film simulation from spektrafilm by Andrea Volpato et al. OpenDRT by Jed Smith.\n\n" +
+        "EI relation and slow-mo idea from George Kiarie's RawViewer.\n\n" +
+        "Cinematic RAW Studio .CRAW import by matthew777777, with his app's decoder (Apache-2.0).\n\n" +
+        "MotionCam RAW read with motioncam-decoder (Apache-2.0, with the MIT-licensed JSON for Modern C++ by Niels Lohmann " +
+        "and SIMDe). Fixes to the MotionCam develop from Klipp 0.22 by Flabbjaxaren (exact develop size, the encoder's " +
+        "end, placeholders developed again).\n\n" +
+        "Rawr .rraw frames decoded with the LJ92 decoder from TinyDNG by Syoyo Fujita and contributors (MIT), as the Rawr " +
+        "17U fork uses it.\n\n" +
+        "CineForm decoded with FFmpeg's CineForm decoder (LGPL-2.1-or-later), added to Klipp's ProRes library.\n\n" +
+        "Dolby Vision approach from Dolby's dolby-vision-editor sample (BSD-3-Clause-Clear). HLG with deleted clips: the " +
+        "same fix as Klipp's 2797f03 by Flabbjaxaren.\n\n" +
+        "Methods (our own code, after published work): Malvar, He and Cutler's demosaic (2004); Kim et al.'s Planckian " +
+        "locus fit (2002); ITU-R BT.2100 (HLG) and BT.2408 (SDR in HLG); Insta360's I-Log White Paper (2026).\n\n" +
+        "Every component's license is under Licenses."
 }

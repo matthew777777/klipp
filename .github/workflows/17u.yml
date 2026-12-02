@@ -153,7 +153,14 @@ jobs:
           CCACHE_BASEDIR: ${{ github.workspace }}
           CCACHE_NOHASHDIR: "true"
         run: |
-          ./gradlew --build-cache assembleRelease
+          # which app (each installed beside the others): a private test branch's build is Klipp Lab Test
+          # (x17u.klipp.editor.test), a push to xiaomi-17u the public Klipp Lab Debug (.debug), a tag the release
+          case "$GITHUB_REF" in
+            refs/heads/test/*) T=-Pklipp17uKind=test ;;
+            refs/heads/xiaomi-17u) T=-Pklipp17uKind=debug ;;
+            *) T= ;;
+          esac
+          ./gradlew --build-cache assembleRelease $T
           # kept checkout: out/ must hold only this build's APK (the next steps copy out/*.apk)
           rm -rf out && mkdir -p out && cp app/build/outputs/apk/release/app-release.apk "out/klipp17u-${{ steps.ver.outputs.version }}.apk"
       # (a private repository – the test builds' – has a small artifact quota: its APK goes to a prerelease instead)
@@ -196,7 +203,7 @@ jobs:
           gh release delete debug --cleanup-tag --yes || true
           gh release create debug klipp17u-debug.apk --prerelease --target "$GITHUB_SHA" \
             --title "Debug build" \
-            --notes "CI build of ${GITHUB_SHA::8} (${{ steps.ver.outputs.version }}), not a release. Installs beside Klipp as Klipp Lab."
+            --notes "CI build of ${GITHUB_SHA::8} (${{ steps.ver.outputs.version }}-debug), not a release. Installs as its own app, Klipp Lab Debug, beside Klipp and the Klipp Lab release - its projects are its own."
       # a tag: the release, with the annotated tag's message (else the version's CHANGELOG-17U.md section) and the footer
       - name: Publish release
         if: startsWith(github.ref, 'refs/tags/')
