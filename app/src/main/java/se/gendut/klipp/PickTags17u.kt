@@ -23,12 +23,16 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * Klipp Lab: what the import picker's cards say about a video - the log curve the camera names in the file
  * ([CameraLog]: Sony's and Panasonic's XML, DJI's key, an Insta360 X6's trailer), "INSTA360" for a file from Insta360's
- * app that names no colour profile (an exported 360: it may still be I-Log), the bit depth (10-bit and more) and the
- * codec. Read from the file itself - its boxes ([se.gendut.klipp.engine.QtBoxes]), its last bytes and the decoder's
+ * app that names no colour profile (an exported 360: it may still be I-Log), HLG or PQ (HDR), the bit depth (10-bit and
+ * more) and the codec. Read from the file itself - its boxes ([se.gendut.klipp.engine.QtBoxes]), its last bytes and the decoder's
  * format - once per file, in the background, for the cards shown (and every video for the Log chip).
  */
 object PickTags17u {
-    data class Tags(val log: OpenDrt.Input?, val insta: Boolean, val bits: Int, val codec: String?)
+    data class Tags(val log: OpenDrt.Input?, val insta: Boolean, val bits: Int, val codec: String?, val hdr: se.gendut.klipp.engine.Hdr17u.Kind? = null,
+                    val dolby: Boolean = false, val xiaomiLog: Boolean = false) {
+        /** Log by the file's word: a curve it names, or Xiaomi's log switch (no curve named). */
+        val anyLog get() = log != null || xiaomiLog
+    }
 
     private val cache = ConcurrentHashMap<String, Tags>()
 
@@ -63,7 +67,9 @@ object PickTags17u {
             insta = log == null && !CameraLog.instaTrailer(tail) && contains(tail, INSTA),
             bits = proResBits(boxes?.video?.firstOrNull()) ?: runCatching { se.gendut.klipp.engine.VideoPipeline.bitDepth(c, uri) }.getOrDefault(8),
             codec = codecName(boxes?.video?.firstOrNull()),
-        )
+            // HLG / PQ (MotionCam's ProRes in HLG, a phone's HDR video)
+            hdr = se.gendut.klipp.engine.Hdr17u.of(c, uri),
+        ).let { t0 -> se.gendut.klipp.engine.Hdr17u.extra(c, uri).let { e -> t0.copy(dolby = e.dolby, xiaomiLog = e.xiaomiLog) } }
         cache[k] = t
         CameraLog.remember(uri, log)
         return t
@@ -117,13 +123,15 @@ object PickTags17u {
     private val LOG = Color(0xFF8E4EC6)
     private val MAKER = Color(0xFF5B5B66)
     private val DEEP = Color(0xFF12A594)
+    private val HDR = Color(0xFFD9822B)
 
     /** The card's tags, top left over the preview. */
     @Composable
     fun Row17u(t: Tags?, modifier: Modifier = Modifier) {
         if (t == null) return
         val items = listOfNotNull(
-            t.log?.let { short(it) to LOG } ?: if (t.insta) "INSTA360" to MAKER else null,
+            t.log?.let { short(it) to LOG } ?: if (t.xiaomiLog) "LOG" to LOG else if (t.insta) "INSTA360" to MAKER else null,
+            if (t.dolby) "DOLBY VISION" to HDR else t.hdr?.let { it.tag to HDR },
             if (t.bits >= 10) "${t.bits}-BIT" to DEEP else null,
             t.codec?.let { it.uppercase() to K.Bg.copy(alpha = 0.7f) },
         )

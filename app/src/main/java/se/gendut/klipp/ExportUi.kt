@@ -254,6 +254,9 @@ fun ExportOptions(
         else -> stringResource(R.string.exportui_note_sdr)
     })
     if (!plan.hlg && hlgWhyNot != null) Note("HLG · OpenDRT: $hlgWhyNot")
+    // Klipp Lab: HDR clips (HLG / PQ) in an OpenDRT export: graded in SDR, an ungraded one comes back from SDR (darker,
+    // highlights lost - MotionCam's HLG ProRes); "keep HDR" keeps their own HDR when nothing is graded
+    if (plan.hlg && hdrPossible) Note("HDR clips (HLG / PQ) reach the grade converted to SDR: here an HDR clip without its own OpenDRT goes into the file from SDR (BT.2408) - darker, its highlights lost. Ungraded HDR clips keep their own HDR with \"keep HDR\"; graded ones start their OpenDRT from Rec.709.")
     // Klipp Lab: the clips that don't end in OpenDRT (a log → Rec.709 LUT…) converted into the HLG file (BT.2408)
     if (sdrHlgChoice || s.sdrHlg) {
         Chips {

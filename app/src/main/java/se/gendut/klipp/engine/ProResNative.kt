@@ -31,4 +31,9 @@ object ProResNative {
     /** The rest of the audio and the file's index. */
     @JvmStatic external fun finish(h: Long)
     @JvmStatic external fun close(h: Long)
+    /**
+     * Klipp Lab: the file's first picture at most [maxW] wide, as ARGB - [width, height, pixels…] - for the import
+     * picker's card (Android's own decoder reads no ProRes or CineForm); null when it can't show it. Prepares the handle.
+     */
+    @JvmStatic external fun thumb(h: Long, maxW: Int): IntArray?
 }

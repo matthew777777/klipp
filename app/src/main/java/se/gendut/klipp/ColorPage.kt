@@ -725,9 +725,13 @@ private fun NodeTools(
             runCatching { se.gendut.klipp.engine.McrawStore17u.infoOf(ctx, current.uri)?.out }.getOrNull()
                 ?: current.uri?.let { u ->
                     // (an HDR clip - HLG / PQ - is 10-bit too, but not log)
+                    // Klipp Lab: HDR read from the file's colour box too (a ProRes the phone can't read: MotionCam's HLG);
+                    // its picture reaches the grade converted to SDR (Rec.709), so that is its curve - it started on S-Log3
                     val hdr = runCatching { se.gendut.klipp.engine.Perf.isHdr(ctx, u) }.getOrNull() == true
+                        || se.gendut.klipp.engine.Hdr17u.of(ctx, u) != null
                     val ten = runCatching { se.gendut.klipp.engine.VideoPipeline.bitDepth(ctx, u) }.getOrNull() ?: 8
-                    if (!hdr && ten >= 10) se.gendut.klipp.engine.OpenDrt.Input.SLOG3.key else null
+                    if (hdr) se.gendut.klipp.engine.OpenDrt.Input.REC709.key
+                    else if (ten >= 10) se.gendut.klipp.engine.OpenDrt.Input.SLOG3.key else null
                 }
         }
     }

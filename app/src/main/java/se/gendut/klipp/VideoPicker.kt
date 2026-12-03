@@ -276,7 +276,7 @@ fun VideoPickerScreen(onImport: (List<Uri>) -> Unit, onFilesApp: () -> Unit, onC
                 val shown = PickSort17u.videos(when (folder) {
                     null, PICS_FOLDER -> list
                     // (logChecked: read again as more are looked at)
-                    LOG_FOLDER -> logChecked.let { list.filter { PickTags17u.cached(it.uri)?.log != null } }
+                    LOG_FOLDER -> logChecked.let { list.filter { PickTags17u.cached(it.uri)?.anyLog == true } }
                     else -> list.filter { it.folder == folder }
                 }, sort)
                 if (folder == LOG_FOLDER) Text(

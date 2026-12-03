@@ -10,7 +10,9 @@ import kotlin.math.abs
  * as measured.
  */
 internal fun standardFps(f: Double): Double {
-    NTSC_RATES.firstOrNull { abs(it - f) < 0.03 }?.let { return it }
+    // Klipp Lab: only when nearer the NTSC rate than its whole rate – an exact 24.000 fps clip (MotionCam's ProRes) is
+    // 0.024 from 23.976, within the 0.03, and became a 23.976 project (a frame repeated every ~42 s)
+    NTSC_RATES.firstOrNull { abs(it - f) < 0.03 && abs(it - f) < abs(it * 1.001 - f) }?.let { return it }
     return STANDARD_RATES.minBy { abs(it - f) }.takeIf { abs(it - f) <= it * 0.04 } ?: f
 }
 

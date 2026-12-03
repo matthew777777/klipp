@@ -18,6 +18,14 @@ class FrameRatesTest {
         assertEquals(60.0, standardFps(59.6), 0.0)
     }
 
+    // Klipp Lab: an exact whole rate stays whole (24.000 was read as 23.976)
+    @Test fun anExactWholeRateStaysWhole() {
+        assertEquals(24.0, standardFps(24.0), 0.0)
+        assertEquals(30.0, standardFps(30.0), 0.0)
+        assertEquals(60.0, standardFps(60.0), 0.0)
+        assertEquals(23.976, standardFps(23.976), 0.0)
+    }
+
     @Test fun twentyFourAndTwentyFiveStayApart() {
         assertEquals(24.0, standardFps(24.3), 0.0)
         assertEquals(25.0, standardFps(24.8), 0.0)

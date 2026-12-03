@@ -41,7 +41,7 @@ Its focus: **log video, RAW video and HDR** from phone cameras, graded and expor
 - 🖐️ **Drag to reframe** a filling clip on the monitor: it stops at the frame's edge for good, so no black shows (Klipp's lets go when pushed on)
 - ⏱️ **Standard frame rates** for phone clips (58.6 → 60)
 - 📤 **Export screen** with progress, time left and speed · clip count on the edit page
-- 📥 **Import:** Pictures, delete files from the phone, tags on the cards (the log curve the file names, 10-BIT, the codec) and a Log chip
+- 📥 **Import:** Pictures, delete files from the phone, a picture on ProRes and CineForm cards, tags on the cards (the log curve the file names or Xiaomi's LOG, HLG / PQ, DOLBY VISION, 10-BIT, the codec) and a Log chip
 - 🎛️ **Insta360 I-Log** as an input (X6 and Luna): suggested for a clip from the X6 that says it's I-Log; a clip exported from Insta360's app is picked by hand
 
 ### 📱 App

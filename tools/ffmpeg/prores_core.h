@@ -84,6 +84,8 @@ typedef struct {
     AVPacket **queue;      /* audio packets made before the muxer could start (it waits for the encoder's config) */
     int nq, capq;
 
+    AVFrame *thumb;        /* Klipp Lab: when set, the next picture is kept here too (the picker's card, kp_read_frame) */
+
     char err[512];
 } Kp;
 
@@ -154,6 +156,7 @@ static void kp_close(Kp *k) {
     avcodec_free_context(&k->vdec);
     av_frame_free(&k->frame);
     av_frame_free(&k->aframe);
+    av_frame_free(&k->thumb);
     av_packet_free(&k->pkt);
     for (int i = 0; i < k->nq; i++) av_packet_free(&k->queue[i]);
     av_free(k->queue);
@@ -746,6 +749,7 @@ static int64_t kp_read_frame(Kp *k, const KpPlanes *p) {
             int64_t ts = k->frame->best_effort_timestamp != AV_NOPTS_VALUE ? k->frame->best_effort_timestamp : k->frame->pts;
             int64_t us = ts == AV_NOPTS_VALUE ? 0 : av_rescale_q(ts, k->vtb_src, AV_TIME_BASE_Q) - k->t0;
             if (p && (ret = kp_convert(k, k->frame, p)) < 0) { av_frame_unref(k->frame); return ret; }
+            if (k->thumb) { av_frame_unref(k->thumb); av_frame_ref(k->thumb, k->frame); }
             av_frame_unref(k->frame);
             k->good++;
             return us < 0 ? 0 : us;

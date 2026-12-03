@@ -9,6 +9,22 @@ The fork's priority: log video, above all from George's camera mods for the Xiao
 other log profiles, HLG out); their Dolby Vision video next. All while staying a general video editor for any phone
 and any footage.
 
+## 0.23.0-alpha.7-17u.2
+
+Based on Klipp 0.23.0-alpha.7. Everything below was tested on a Xiaomi 17 Ultra.
+
+- Import: ProRes and CineForm cards show their first picture - read through Klipp's ProRes library, as Android's own
+  decoder reads neither (they were grey until imported).
+- Import: more tags on the video cards, read from the file itself - HLG or PQ for HDR video (also a ProRes the phone
+  can't read, such as MotionCam's HLG ProRes), DOLBY VISION for a file with Dolby Vision, and LOG for a log recording
+  of the Xiaomi camera app (the file says it's log, not which curve). The Log chip shows these too.
+- Color: an HDR clip's new OpenDRT starts from Rec.709 video (it started from S-Log3): Klipp grades in SDR, so an HDR
+  clip reaches the grade already converted to SDR.
+- Export: with HDR clips, the OpenDRT modes say what happens to them - one without its own OpenDRT goes into the file
+  from SDR (darker, its highlights lost); "keep HDR" keeps an ungraded HDR clip's own HDR.
+- A new project from an exact 24 fps clip (MotionCam's ProRes) is 24 fps - it became 23.976, which repeats a frame
+  about every 42 s.
+
 ## 0.23.0-alpha.7-17u.1
 
 Based on Klipp 0.23.0-alpha.7. Everything below was tested on a Xiaomi 17 Ultra.

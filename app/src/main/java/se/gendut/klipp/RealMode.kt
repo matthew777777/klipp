@@ -143,10 +143,27 @@ object Thumbs {
                 else r.getFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)?.let { b -> Bitmap.createScaledBitmap(b, 240, (240f * b.height / b.width).toInt().coerceAtLeast(1), true).also { if (it !== b) b.recycle() } }
                 se.gendut.klipp.engine.Headroom.fix(uri, f)?.asImageBitmap()
             }.getOrNull()
+                // Klipp Lab: a ProRes / CineForm file not converted yet - its first picture from Klipp's ProRes library
+                ?: proResThumb17u(context, uri)
         } ?: return null
         synchronized(cache) { cache[key] = img }
         return img
     }
+}
+
+/** Klipp Lab: a MOV the phone's decoder can't read, through the ProRes library (ProRes, CineForm); null otherwise. */
+private fun proResThumb17u(context: Context, uri: Uri): ImageBitmap? {
+    if (!se.gendut.klipp.engine.ProResNative.available) return null
+    return runCatching {
+        context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+            val h = se.gendut.klipp.engine.ProResNative.open(pfd.fd)
+            try {
+                val px = se.gendut.klipp.engine.ProResNative.thumb(h, 240) ?: return@use null
+                val w = px[0]; val ht = px[1]
+                Bitmap.createBitmap(px, 2, w, w, ht, Bitmap.Config.ARGB_8888).asImageBitmap()
+            } finally { se.gendut.klipp.engine.ProResNative.close(h) }
+        }
+    }.getOrNull()
 }
 
 @Composable

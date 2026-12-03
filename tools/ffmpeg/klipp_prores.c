@@ -137,3 +137,70 @@ JNIEXPORT void JNICALL Java_se_gendut_klipp_engine_ProResNative_close(JNIEnv *en
     (void)env; (void)cls;
     kp_close(of(h));
 }
+
+/* ------------------------------------------------------------------ Klipp Lab: the import picker's card */
+
+/* One sample of component c at (x, y) of the picture, 0–1 of its range (planar formats, little-endian, 8–16 bits). */
+static double thumb_at(const AVFrame *f, const AVPixFmtDescriptor *d, int c, int x, int y) {
+    const AVComponentDescriptor *cd = &d->comp[c];
+    if (c > 0 && !(d->flags & AV_PIX_FMT_FLAG_RGB)) { x >>= d->log2_chroma_w; y >>= d->log2_chroma_h; }
+    const uint8_t *row = f->data[cd->plane] + (size_t)y * f->linesize[cd->plane];
+    unsigned v = cd->step >= 2 ? ((const uint16_t *)row)[x] : row[x];
+    return (double)((v >> cd->shift) & ((1u << cd->depth) - 1));
+}
+
+static unsigned char thumb_8(double v) { v = v * 255.0 + 0.5; return v < 0 ? 0 : v > 255 ? 255 : (unsigned char)v; }
+
+/*
+ * The file's first picture at most [maxw] wide (its pixel aspect kept) as ARGB: [width, height, pixels…]; NULL when it
+ * isn't a picture this can show (Bayer CineForm). YUV as BT.709 / BT.601 / BT.2020 by the file's matrix, its range kept;
+ * no transfer conversion (a log picture shows flat, as the gallery would).
+ */
+JNIEXPORT jintArray JNICALL Java_se_gendut_klipp_engine_ProResNative_thumb(JNIEnv *env, jclass cls, jlong h, jint maxw) {
+    (void)cls;
+    Kp *k = of(h);
+    if (kp_prepare(k, NULL, 2, NULL, 0, NULL, 0, -1) < 0) { throw_io(env, k->err); return NULL; }
+    if (!(k->thumb = av_frame_alloc())) return NULL;
+    if (kp_read_frame(k, NULL) < 0 || !k->thumb->data[0]) { if (k->err[0]) throw_io(env, k->err); return NULL; }
+    const AVFrame *f = k->thumb;
+    const AVPixFmtDescriptor *d = av_pix_fmt_desc_get(f->format);
+    if (!d || f->width <= 0 || f->height <= 0 || d->nb_components < 3 || !(d->flags & AV_PIX_FMT_FLAG_PLANAR)
+        || (d->flags & (AV_PIX_FMT_FLAG_BE | AV_PIX_FMT_FLAG_BAYER | AV_PIX_FMT_FLAG_PAL))) return NULL;
+    int rgb = (d->flags & AV_PIX_FMT_FLAG_RGB) != 0;
+    int dw = maxw > 0 && maxw < f->width ? maxw : f->width;
+    double sar = f->sample_aspect_ratio.num > 0 && f->sample_aspect_ratio.den > 0 ? av_q2d(f->sample_aspect_ratio) : 1.0;
+    int dh = (int)((double)dw * f->height / (f->width * sar) + 0.5);
+    if (dh < 1) dh = 1;
+    if (dh > 4 * dw) dh = 4 * dw;
+    jint *px = malloc(((size_t)dw * dh + 2) * sizeof(jint));
+    if (!px) return NULL;
+    px[0] = dw; px[1] = dh;
+    double kr = 0.2126, kb = 0.0722;
+    if (f->colorspace == AVCOL_SPC_BT2020_NCL || f->colorspace == AVCOL_SPC_BT2020_CL) { kr = 0.2627; kb = 0.0593; }
+    else if (f->colorspace == AVCOL_SPC_SMPTE170M || f->colorspace == AVCOL_SPC_BT470BG) { kr = 0.299; kb = 0.114; }
+    int depth = d->comp[0].depth;
+    double maxv = (double)((1 << depth) - 1), s8 = (double)(1 << (depth - 8));
+    int full = f->color_range == AVCOL_RANGE_JPEG;
+    for (int y = 0; y < dh; y++) {
+        int sy = (int)((long long)y * f->height / dh);
+        for (int x = 0; x < dw; x++) {
+            int sx = (int)((long long)x * f->width / dw);
+            double r, g, b;
+            if (rgb) {
+                r = thumb_at(f, d, 0, sx, sy) / maxv; g = thumb_at(f, d, 1, sx, sy) / maxv; b = thumb_at(f, d, 2, sx, sy) / maxv;
+            } else {
+                double Y = thumb_at(f, d, 0, sx, sy), U = thumb_at(f, d, 1, sx, sy), V = thumb_at(f, d, 2, sx, sy);
+                if (full) { Y /= maxv; U = (U - (maxv + 1) / 2) / maxv; V = (V - (maxv + 1) / 2) / maxv; }
+                else { Y = (Y - 16 * s8) / (219 * s8); U = (U - 128 * s8) / (224 * s8); V = (V - 128 * s8) / (224 * s8); }
+                r = Y + 2 * (1 - kr) * V;
+                b = Y + 2 * (1 - kb) * U;
+                g = (Y - kr * r - kb * b) / (1 - kr - kb);
+            }
+            px[2 + (size_t)y * dw + x] = (jint)(0xFF000000u | ((unsigned)thumb_8(r) << 16) | ((unsigned)thumb_8(g) << 8) | thumb_8(b));
+        }
+    }
+    jintArray out = (*env)->NewIntArray(env, dw * dh + 2);
+    if (out) (*env)->SetIntArrayRegion(env, out, 0, dw * dh + 2, px);
+    free(px);
+    return out;
+}
