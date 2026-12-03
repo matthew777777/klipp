@@ -15,11 +15,12 @@ class PickSortTest {
 
     @Test fun eachSortOrdersTheCards() {
         val l = listOf(v("b.mp4", 2, 30_000, 500), v("A.mp4", 3, 10_000, 900), v("c.mp4", 1, 60_000, 100))
-        fun names(s: PickSort) = s.apply(l).map { it.name }
-        assertEquals(listOf("A.mp4", "b.mp4", "c.mp4"), names(PickSort.NEWEST))
-        assertEquals(listOf("c.mp4", "b.mp4", "A.mp4"), names(PickSort.OLDEST))
-        assertEquals(listOf("A.mp4", "b.mp4", "c.mp4"), names(PickSort.NAME))
-        assertEquals(listOf("c.mp4", "b.mp4", "A.mp4"), names(PickSort.LONGEST))
-        assertEquals(listOf("A.mp4", "b.mp4", "c.mp4"), names(PickSort.LARGEST))
+        // Klipp Lab: its own sort (PickSort17u, the picker and the RAW tab) in place of Klipp's PickSort
+        fun names(s: PickSort17u) = PickSort17u.videos(l, s).map { it.name }
+        assertEquals(listOf("A.mp4", "b.mp4", "c.mp4"), names(PickSort17u.NEWEST))
+        assertEquals(listOf("c.mp4", "b.mp4", "A.mp4"), names(PickSort17u.OLDEST))
+        assertEquals(listOf("A.mp4", "b.mp4", "c.mp4"), names(PickSort17u.NAME))
+        assertEquals(listOf("c.mp4", "b.mp4", "A.mp4"), names(PickSort17u.LONGEST))
+        assertEquals(listOf("A.mp4", "b.mp4", "c.mp4"), names(PickSort17u.LARGEST))
     }
 }
