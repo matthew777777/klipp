@@ -10,7 +10,7 @@ import kotlin.math.sqrt
  */
 object ProResPlan {
     /** ProRes 422 Proxy, LT, 422, HQ and 4444, 4444 XQ (ProRes RAW – aprn/aprh – is another codec, not decodable). */
-    // (Klipp Lab: "cfhd" - CineForm in MOV, converted the same way)
+    // and "cfhd": CineForm in MOV, converted the same way
     val TAGS = setOf("apco", "apcs", "apcn", "apch", "ap4h", "ap4x", "cfhd")
 
     fun isProRes(fourcc: String?): Boolean = fourcc != null && fourcc.lowercase() in TAGS

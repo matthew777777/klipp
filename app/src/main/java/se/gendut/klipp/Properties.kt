@@ -125,8 +125,8 @@ fun PropSlider(
     Column(Modifier.fillMaxWidth().padding(horizontal = LocalSliderInset.current)) {
         // the name on the left and the value on the right, above the track (the track gets the whole width)
         val nav = anim != null && lane && anim.animated
-        val help = Help17uText.of(tag) // Klipp Lab: long-press help on the name
-        Row(Modifier.fillMaxWidth().then(if (help != null) Modifier.help17u(label, help) else Modifier).height(if (nav) 34.dp else if (anim != null) 28.dp else 20.dp), verticalAlignment = Alignment.CenterVertically) {
+        // a long press on the name: what the slider does
+        Row(Modifier.fillMaxWidth().helpOnLongPress(label, HelpTexts.of(tag)).height(if (nav) 34.dp else if (anim != null) 28.dp else 20.dp), verticalAlignment = Alignment.CenterVertically) {
             if (anim != null) Stopwatch(anim)
             Text(
                 label, color = K.OnSurfaceVar, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -283,6 +283,7 @@ fun PropertiesPanel(state: EditorState, onClose: () -> Unit) {
             onEase = { k, ease -> backend.setEase(p.id, key, k.mt, ease) },
             onInfluence = { k, i, o, interp -> backend.setInfluence(p.id, key, k.mt, i, o, interp) },
             onValue = { k, v -> backend.setKeyframeValue(p.id, key, k.mt, v) },
+            onDelete = { k -> backend.deleteKeyframe(p.id, key, k.mt) },
             format = when (key) {
                 "level" -> { v -> "%+.1f dB".format(v).replace('-', '−') }
                 "scale", "opacity" -> { v -> fmtNum(v, " %") }
@@ -426,7 +427,7 @@ fun PropertiesPanel(state: EditorState, onClose: () -> Unit) {
                 if (current == 3 && !simple) fade()
             }
             else -> when (val t = tabs[current].tag) {
-                "propTab:motion" -> { motion(); presets() }
+                "propTab:motion" -> { motion(); if (!p.isTitle) presets() }
                 "propTab:crop" -> gsNow?.let { CropSection(it, p, state, backend) }
                 "propTab:fade" -> fade()
                 // stabilization and motion blur used to be on the color page; one card here holds both
@@ -490,7 +491,7 @@ internal fun ToolRail(tabs: List<ToolTab>, selected: Int, onSelect: (Int) -> Uni
                 Column(
                     Modifier.width(76.dp).height(each).inViewWhen(on, each / 2, horizontal = false)
                         .combinedClickable(interactionSource = remember { MutableInteractionSource() }, indication = null, role = Role.Tab,
-                            onLongClick = onLongHelp17u(t.label, Help17uText.of(t.tag))) { if (!on) haptics.tick(); onSelect(i) }
+                            onLongClick = longHelp(t.label, HelpTexts.of(t.tag))) { if (!on) haptics.tick(); onSelect(i) }
                         .semantics { this.selected = on }
                         .testTag(t.tag),
                     horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
@@ -618,6 +619,7 @@ private fun boxAnim(
             }
         },
         view = view,
+        onDelete = { k -> box.keys.firstOrNull { Math.round(it.t * 1e6) == k.mt }?.let { mk -> put(box.copy(keys = box.keys - mk)) } },
     )
 }
 
@@ -991,7 +993,7 @@ private fun FadeRow(label: String, tag: String, current: Float?, set: (Float?) -
     ) {
         Text(label, color = K.OnSurfaceVar, fontSize = 13.sp, modifier = Modifier.width(32.dp))
         SpringChip(stringResource(R.string.properties_off), current == null, { set(null) }, Modifier.weight(1f), selectedColor = K.SurfaceHighest, selectedText = K.OnSurface, tight = true)
-        // Klipp Lab: 3 and 5 s too (a slow fade at the end of a film)
+        // 3 and 5 s too (a slow fade at the end of a film)
         for (s in listOf(0.5f, 1f, 2f, 3f, 5f)) {
             val on = current != null && abs(current - s) < 0.03f
             SpringChip(if (s < 1f) stringResource(R.string.properties_fade_half) else "${s.roundToInt()} s", on, { set(s) }, Modifier.weight(1f).testTag("fade$tag$s"), tight = true)
@@ -1033,13 +1035,13 @@ fun MotionOverlay(state: EditorState, modifier: Modifier = Modifier) {
         c.snapshot.sequence?.video?.firstNotNullOfOrNull { tr -> tr.clips.firstOrNull { it.id == id && it.text != null } }
     }
     val titleNow by rememberUpdatedState(titleSnap)
-    // Klipp Lab: a video clip that fills the frame on an axis (a 16:9 clip in a 2.39 project: across) can't be dragged
-    // so far that black shows on that side - one exactly as wide as the frame doesn't move across at all - its edge stops at the frame's edge (a tick as it does). An axis where the
-    // picture is smaller than the frame moves freely, and the Position sliders still go anywhere.
+    // a video clip's picture size (as shown), for the soft stop at the frame's edge (EdgeStop); not for a cropped one,
+    // whose visible part is smaller than its picture
     val picture by androidx.compose.runtime.produceState<Pair<Int, Int>?>(null, id, controller) {
-        value = if (p.isTitle) null else controller?.clipPictureSize17u(id)
+        value = if (p.isTitle) null else controller?.clipPictureSize(id)
     }
-    val pictureNow by rememberUpdatedState(picture)
+    val cropped = LocalGradeState.current?.shown(id)?.layer?.crop != null
+    val pictureNow by rememberUpdatedState(picture.takeUnless { cropped })
     // a title held at the middle of the picture (across / up and down): drawn as a lime line
     var midX by remember { mutableStateOf(false) }
     var midY by remember { mutableStateOf(false) }
@@ -1053,6 +1055,9 @@ fun MotionOverlay(state: EditorState, modifier: Modifier = Modifier) {
                     scope.launch { glow.animateTo(1f, Springs.pop()) }
                     var rawX = x; var rawY = y; var rawK = k; var rawR = r
                     var edgeHeld = false
+                    // Klipp Lab: a hard stop - the picture never lets go at the frame's edge while dragged (no black shows);
+                    // Klipp lets it go past 40 dp of slack. The Position sliders still move it anywhere
+                    val slack = Float.POSITIVE_INFINITY
                     var snapX = rawX > w / 2; var snapY = rawY > h / 2; var snapK = rawK > 100f; var snapR = kotlin.math.floor(rawR / 90f).roundToInt()
                     // a title: where its text's middle lies from its position (the text box's center, as drawn now)
                     val textMid = if (!pNow.isTitle) null else (titleNow?.let { c ->
@@ -1089,20 +1094,12 @@ fun MotionOverlay(state: EditorState, modifier: Modifier = Modifier) {
                             if (sx != snapX || sy != snapY || sk != snapK || sr != snapR) haptics.tick()
                             snapX = sx; snapY = sy; snapK = sk; snapR = sr
                             x = rawX; y = rawY; k = rawK; r = rawR
+                            // a picture that covers the frame stops softly at its edge (a tick as it catches)
                             pictureNow?.let { (pw, ph) ->
-                                if (((r % 180f) + 180f) % 180f > 0.5f && ((r % 180f) + 180f) % 180f < 179.5f) return@let
-                                val fit = minOf(w / pw, h / ph) * k / 100f
-                                val dw = pw * fit; val dh = ph * fit
-                                // (a picture just as wide as the frame - Fill on a cinema format - stays centred across; it
-                                // only moves up and down)
-                                fun keep(v: Float, d: Float, f: Float) = when { d < f - 0.5f -> v; d <= f + 0.5f -> f / 2; else -> v.coerceIn(f - d / 2, d / 2) }
-                                val cx = keep(x, dw, w)
-                                val cy = keep(y, dh, h)
-                                val held = cx != x || cy != y
-                                if (held && !edgeHeld) haptics.tick()
-                                edgeHeld = held
-                                // (held at the edge: dragging back moves it at once)
-                                x = cx; y = cy; rawX = cx; rawY = cy
+                                val held = EdgeStop.hold(rawX, rawY, rawR, w, h, EdgeStop.limits(pw, ph, rawK, rawR, w, h), slack)
+                                if (held.held && !edgeHeld) haptics.tick()
+                                edgeHeld = held.held
+                                x = held.x; y = held.y
                             }
                             // a title near the middle: held there (with a tick as it catches)
                             if (textMid != null) {

@@ -335,15 +335,14 @@ fun ExportDialog(
                 Column(Modifier.weight(1f, fill = false).height(420.dp).verticalScroll(rememberScrollState())) {
                     TextInput(stringResource(R.string.exportui_file_name), name) { name = it.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(80) }
                     ExportPlaceRow()
-                    // Klipp Lab: the file's date (galleries sort by it) - the first clip's recording date, so the export sits
-                    // beside that footage, or the export's own, so it comes first
-                    // (a short label beside two short chips: "Date: export time" was cut to "Date:" on a phone)
-                    // (a two-way group across the width, as the tabs: a chip's check mark cut "Export time" to "Export")
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    // the file's date (galleries sort by it): the first clip's recording date, so the export sits beside
+                    // that footage, or the export's own, so it comes first (simple mode: as it is)
+                    if (!simple) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                        Text("Date", color = K.OnSurfaceVar, fontSize = 13.sp)
-                        ConnectedToggleGroup(listOf("First clip", "Export time"), if (s.exportDate) 1 else 0, { s = s.copy(exportDate = it == 1) },
-                            Modifier.weight(1f), height = 40.dp, tag = { if (it == 0) "exp:dateOrig" else "exp:dateNow" })
+                        Text(stringResource(R.string.exportui_file_date), color = K.OnSurfaceVar, fontSize = 13.sp)
+                        ConnectedToggleGroup(listOf(stringResource(R.string.exportui_date_first_clip), stringResource(R.string.exportui_date_export)),
+                            if (s.exportDate) 1 else 0, { s = s.copy(exportDate = it == 1) },
+                            Modifier.weight(1f), height = 40.dp, tag = { if (it == 0) "exp:dateFirst" else "exp:dateNow" })
                     }
                     ExportOptions(s, seqW, seqH, projectFps, hdrPossible, hdrBlocked, anyTenBit, caps, seconds, hlgNow, if (hlgNow) null else hlgWhyNot, sdrHlgChoice = !hlgReady && hlgSdrOk, hlgSdrNote = hlgSdrNote) { s = it }
                 }

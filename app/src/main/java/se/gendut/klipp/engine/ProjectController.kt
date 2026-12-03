@@ -1467,7 +1467,7 @@ class ProjectController(
         // leftover grade on such an id must not follow the new clip (the split's inheritance is set afterwards)
         val fresh = newClips(snapshot, snap, edited = revision > 0 || snap.media.any { it.id in crawSources }, restoring = restoring)
         snapshot = snap
-        if (fresh.isNotEmpty()) onNewClips(fresh)
+        if (fresh.isNotEmpty()) { onNewClips(fresh); if (ProjectFit.fill) fillNewClips(fresh) }
         se.gendut.klipp.projectFps = snap.fps.takeIf { it.isFinite() && it >= 1.0 } ?: 25.0
         // (no sequence yet, e.g. a new project: not the previous project's line)
         state.subtitle = snap.sequence?.let { q -> "${q.width}×${q.height} · ${"%.2f".format(snap.fps).trimEnd('0').trimEnd('.', ',')}p · ${Str.p(R.plurals.projectcontroller_media_count, snap.media.size, snap.media.size)}" }
@@ -1905,10 +1905,10 @@ class ProjectController(
         }
         }
         projectsRevision++
-        // Klipp Lab: develops no project uses any more go; and a word when the app's files pass the user's limit
-        withContext(kotlinx.coroutines.Dispatchers.IO) {
+        // MotionCam develops no project uses any more go; and a word when Klipp's files pass the user's limit
+        withContext(Dispatchers.IO) {
             runCatching { McrawStore17u.clean(context, projectDir) }
-            runCatching { StorageWarn17u.check(context) }.getOrNull()
+            runCatching { StorageUse.check(context) }.getOrNull()
         }?.let { onMessage(it) }
     }
 
@@ -2235,16 +2235,7 @@ class ProjectController(
     }
 
     /** Project settings: resolution, frame rate, audio sample rate. */
-    /** Klipp Lab: the clips fill the frame (cropped) or fit inside it (bars), the frame unchanged - one undo step. */
-    fun refitToFrame(fill: Boolean) = scope.launch { editLock.withLock {
-        val q = snapshot.sequence ?: return@withLock
-        group(if (fill) "Fill the frame" else "Fit inside") {
-            refitClips(q.video.flatMap { it.clips }, q.width, q.height, q.width, q.height, fill, positions = false)
-        }
-        refresh()
-    } }
-
-    fun setSequenceSettings(width: Int, height: Int, fps: Double, sampleRate: Int?, scaleMotion: Boolean = false, fill: Boolean? = true) = scope.launch { editLock.withLock {
+    fun setSequenceSettings(width: Int, height: Int, fps: Double, sampleRate: Int?, scaleMotion: Boolean = false, fill: Boolean? = null) = scope.launch { editLock.withLock {
         val old = snapshot.sequence?.let { it.width to it.height }
         val before = snapshot.sequence?.video.orEmpty().flatMap { it.clips }
         val p = JSONObject().put("width", width).put("height", height).put("fps", fps).put("scaleMotion", scaleMotion)
@@ -2261,79 +2252,114 @@ class ProjectController(
                         for ((mt, v) in m.keys) engine.tryExec("effects.setKeyframe", JSONObject().put("clip", m.clip).put("effect", "motion")
                             .put("param", "position").put("mediaTime", mt).put("value", JSONArray().put(v[0]).put(v[1])))
                     }
-                    // Klipp Lab: then each clip fills the frame (cropped) or fits inside it (bars), as asked
-                    if (old != null && fill != null) refitClips(before, old.first, old.second, width, height, fill, positions = false)
+                    // then each clip fills the new frame (cropped) or fits inside it (bars), as asked
+                    if (old != null && fill != null) refitClips(before, old.first, old.second, width, height, fill)
                 }
         }
         refresh()
         onMessage(Str.t(R.string.projectcontroller_sequence_now, width, height, "%.3f".format(fps).trimEnd('0').trimEnd(',', '.')))
     } }
 
+    /** The clips fill the frame (cropped) or fit inside it (bars), the frame unchanged – one undo step. */
+    fun refitToFrame(fill: Boolean) = scope.launch { editLock.withLock {
+        val q = snapshot.sequence ?: return@withLock
+        group(Str.t(if (fill) R.string.projectsscreen_clips_fill else R.string.projectsscreen_clips_fit)) {
+            refitClips(q.video.flatMap { it.clips }, q.width, q.height, q.width, q.height, fill)
+        }
+        refresh()
+    } }
+
     /**
-     * Klipp Lab: the clips after a new frame size. A clip's Scale 100 % is its picture fitted into the frame (Klipp's own
-     * placement), and its Position is in sequence pixels: kept as they were, a clip sat off-centre in the new frame (a
-     * 4096×2560 project made 2.39 showed the picture low and cut at the bottom). A clip at the frame's centre stays
-     * centred, a moved one keeps its offset from the centre in proportion; [fill] scales a clip that was fitted or filling
-     * to fill the new frame (cropped - the cinema crop), otherwise to fit it (bars). A scale set by hand, and clips with
-     * position or scale keyframes, stay as they are. The engine's own "scale motion" isn't used: it scales Scale as if
-     * it were in source pixels, which made the picture smaller here.
+     * The clips' scale after a new frame [w1]×[h1] (from [w0]×[h0]): a clip's Scale 100 % is its picture fitted into the
+     * frame, so [fill] scales a clip that was fitted or filling to fill the new frame (cropped – the cinema crop), else to
+     * fit it (bars); a clip whose scale moves has every keyframe scaled alike. A scale set by hand stays as it is
+     * (positions are moved by FormatChange). The engine's own "scale motion" isn't used: it scales Scale as if it were in source pixels.
      */
-    private suspend fun refitClips(clips: List<ClipSnap>, w0: Int, h0: Int, w1: Int, h1: Int, fill: Boolean, positions: Boolean = true) {
-        val k = minOf(w1.toDouble() / w0, h1.toDouble() / h0)
-        val sizes = HashMap<Long, Pair<Int, Int>?>()
+    private suspend fun refitClips(clips: List<ClipSnap>, w0: Int, h0: Int, w1: Int, h1: Int, fill: Boolean) {
         fun fillRatio(item: Long, w: Int, h: Int): Double? {
-            val sz = sizes.getOrPut(item) { sourceSize(item) } ?: return null
+            val sz = itemPictureSize(item) ?: return null
             val fx = w.toDouble() / sz.first; val fy = h.toDouble() / sz.second
             return maxOf(fx, fy) / minOf(fx, fy)
         }
         for (c in clips) {
-            if (c.text != null || c.kf.containsKey(KfKeys.POSITION) || c.kf.containsKey(KfKeys.SCALE)) continue
-            val x = c.x ?: (w0 / 2.0); val y = c.y ?: (h0 / 2.0)
-            if (positions && (c.x != null || c.y != null)) {
-                val nx = w1 / 2.0 + (x - w0 / 2.0) * k; val ny = h1 / 2.0 + (y - h0 / 2.0) * k
-                engine.tryExec("effects.setParam", JSONObject().put("clip", c.id).put("effect", "motion").put("param", "position").put("value", JSONArray().put(nx).put(ny)))
-            }
+            if (c.text != null) continue
+            // a scale that moves (a zoom preset, keyframes): its first keyframe says whether the clip was fitted or filling,
+            // and every keyframe is scaled by the same factor – the movement stays, the picture fills (or fits) the new
+            // frame (they were left as they were, so a zoomed clip showed bars at the sides of a wider format)
+            val keys = c.kf[KfKeys.SCALE].orEmpty()
+            val base = keys.firstOrNull()?.v?.firstOrNull() ?: c.scale
             val r0 = fillRatio(c.item, w0, h0) ?: continue
-            val fitted = kotlin.math.abs(c.scale - 100.0) < 0.5; val filling = kotlin.math.abs(c.scale - 100.0 * r0) < 0.5
+            val fitted = kotlin.math.abs(base - 100.0) < 0.5; val filling = kotlin.math.abs(base - 100.0 * r0) < 0.5
             if (!fitted && !filling) continue
             val r1 = fillRatio(c.item, w1, h1) ?: continue
             val ns = if (fill) 100.0 * r1 else 100.0
-            if (kotlin.math.abs(ns - c.scale) > 0.01) engine.tryExec("effects.setParam", JSONObject().put("clip", c.id).put("effect", "motion").put("param", "scale").put("value", ns))
+            if (kotlin.math.abs(ns - base) <= 0.01) continue
+            if (keys.isEmpty()) engine.tryExec("effects.setParam", JSONObject().put("clip", c.id).put("effect", "motion").put("param", "scale").put("value", ns))
+            else for (k in keys) engine.tryExec("effects.setKeyframe", JSONObject().put("clip", c.id).put("effect", "motion").put("param", "scale")
+                .put("mediaTime", k.mt).put("value", (k.v.firstOrNull() ?: base) * ns / base))
         }
     }
 
     /**
-     * Klipp Lab: the largest picture among the timeline's video clips (rotation applied), read from their files - the
-     * base for the cinema formats (a MotionCam open-gate develop at 4096×3072 gives 2.39 at 4096×1712). Null = none.
+     * The project fills the frame ([ProjectFit]): new video clips placed as fitted (Scale 100 %) are scaled to fill it,
+     * as part of the edit that added them (one undo step with it, see the engine's klipp.beginGroup withLast).
      */
-    suspend fun largestSource(): Pair<Int, Int>? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    private fun fillNewClips(ids: List<Long>) = scope.launch { editLock.withLock {
+        val q = snapshot.sequence ?: return@launch
+        val todo = ids.mapNotNull { id -> find(id)?.takeIf { (c, _, audio) -> !audio && c.text == null && !c.kf.containsKey(KfKeys.SCALE) && kotlin.math.abs(c.scale - 100.0) < 0.5 }?.first }
+        if (todo.isEmpty()) return@launch
+        val scales = withContext(Dispatchers.IO) {
+            todo.mapNotNull { c ->
+                val sz = itemPictureSize(c.item) ?: return@mapNotNull null
+                val fx = q.width.toDouble() / sz.first; val fy = q.height.toDouble() / sz.second
+                (c.id to 100.0 * maxOf(fx, fy) / minOf(fx, fy)).takeIf { it.second > 100.05 }
+            }
+        }
+        if (scales.isEmpty()) return@launch
+        engine.tryExec("klipp.beginGroup", JSONObject().put("withLast", true))
+        try {
+            for ((id, s) in scales) engine.tryExec("effects.setParam", JSONObject().put("clip", id).put("effect", "motion").put("param", "scale").put("value", s))
+        } finally {
+            withContext(NonCancellable) { engine.tryExec("klipp.endGroup", JSONObject()) }
+        }
+        refresh()
+    } }
+
+    /** The largest picture among the timeline's video clips (rotation applied), from their files – the cinema formats' base. */
+    suspend fun largestSource(): Pair<Int, Int>? = withContext(Dispatchers.IO) {
         snapshot.sequence?.video.orEmpty().flatMap { it.clips }.filter { it.text == null }.map { it.item }.distinct()
-            .mapNotNull { sourceSize(it) }.maxByOrNull { it.first.toLong() * it.second }
+            .mapNotNull { itemPictureSize(it) }.maxByOrNull { it.first.toLong() * it.second }
     }
 
-    /**
-     * Klipp Lab: a timeline clip's picture size (rotation applied), for the monitor's drag that keeps a filling clip
-     * over the whole frame (MotionOverlay). Read once per media item; null = unknown (a title, a photo).
-     */
-    suspend fun clipPictureSize17u(clipId: Long): Pair<Int, Int>? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    private fun itemPictureSize(item: Long): Pair<Int, Int>? = pictureSizes[item] ?: pictureSize(item)?.also { pictureSizes[item] = it }
+
+    /** A video clip's (or still's) picture size as shown – its rotation applied – read from its file; null = unknown or a title. */
+    suspend fun clipPictureSize(clipId: Long): Pair<Int, Int>? = withContext(Dispatchers.IO) {
         val item = snapshot.sequence?.video.orEmpty().flatMap { it.clips }.firstOrNull { it.id == clipId && it.text == null }?.item
             ?: return@withContext null
-        pictureSizes17u.getOrPut(item) { sourceSize(item) }
+        itemPictureSize(item)
     }
-    private val pictureSizes17u = java.util.concurrent.ConcurrentHashMap<Long, Pair<Int, Int>?>()
+    private val pictureSizes = java.util.concurrent.ConcurrentHashMap<Long, Pair<Int, Int>>()
 
-    /** A clip's picture size as shown (rotation applied), read from its file; null = unknown. */
-    private fun sourceSize(item: Long): Pair<Int, Int>? = runCatching {
+    private fun pictureSize(item: Long): Pair<Int, Int>? {
         val u = uriOf(item) ?: return null
-        val m = android.media.MediaMetadataRetriever()
-        try {
-            m.setDataSource(context, u)
-            val w = m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: return null
-            val h = m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: return null
-            val rot = m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
-            if (rot % 180 != 0) h to w else w to h
-        } finally { m.release() }
-    }.getOrNull()?.takeIf { it.first > 0 && it.second > 0 }
+        val video = runCatching {
+            val m = android.media.MediaMetadataRetriever()
+            try {
+                m.setDataSource(context, u)
+                val w = m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull()
+                val h = m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull()
+                val rot = m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                if (w == null || h == null) null else if (rot % 180 != 0) h to w else w to h
+            } finally { m.release() }
+        }.getOrNull()
+        // a still: its bounds (stills are stored upright on import)
+        return (video ?: runCatching {
+            val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(u)?.use { android.graphics.BitmapFactory.decodeStream(it, null, o) }
+            if (o.outWidth > 0 && o.outHeight > 0) o.outWidth to o.outHeight else null
+        }.getOrNull())?.takeIf { it.first > 0 && it.second > 0 }
+    }
 
     /** Linked selection on/off (the engine doesn't save it in the project, so it goes in the side file). */
     fun setLinkedSelection(on: Boolean) = scope.launch { editLock.withLock {
@@ -2877,6 +2903,33 @@ class ProjectController(
         } }
     }
 
+    /**
+     * Zoom in / Zoom out: Scale from the clip's own (its first keyframe, else its fixed value – so a preset applied again
+     * doesn't add up) to 115 % of it over the whole clip, linear – a steady push; out is the same backwards. Ordinary
+     * keyframes, one undo step.
+     */
+    override fun applyZoomPreset(id: Long, zoomIn: Boolean) {
+        scope.launch { editLock.withLock {
+            val (c, _, _) = find(id) ?: return@launch
+            if (c.text != null) return@launch
+            val (eff, param) = KfKeys.engine(KfKeys.SCALE)
+            val s0 = c.kf[KfKeys.SCALE]?.firstOrNull()?.v?.firstOrNull() ?: c.scale
+            val (a, b) = if (zoomIn) s0 to s0 * 1.15 else s0 * 1.15 to s0
+            group(Str.t(if (zoomIn) R.string.properties_preset_zoom_in else R.string.properties_preset_zoom_out)) {
+                // the clip's own scale animation goes; then a keyframe at its start and one on its last frame
+                if (c.kf.containsKey(KfKeys.SCALE)) engine.tryExec("effects.toggleAnimation", JSONObject().put("clip", id).put("effect", eff).put("param", param))
+                engine.tryExec("effects.setParam", JSONObject().put("clip", id).put("effect", eff).put("param", param).put("value", s0))
+                for ((t, v) in listOf(c.start to a, clampIn(c, c.end) to b))
+                    engine.tryExec("effects.setParam", JSONObject().put("clip", id).put("effect", eff).put("param", param)
+                        .put("value", v).put("keyframe", true).put("time", frameTicks(clampIn(c, t)))).onFailure { onMessage(friendly(it.message)) }
+                val now = engine.snapshot().sequence?.let { q -> (q.video + q.audio).flatMap { it.clips }.firstOrNull { it.id == id } }
+                for (k in now?.kf?.get(KfKeys.SCALE).orEmpty()) engine.tryExec("effects.setInterpolation", JSONObject().put("clip", id).put("effect", eff)
+                    .put("param", param).put("mediaTime", k.mt).put("interpolation", "linear"))
+            }
+            refresh()
+        } }
+    }
+
     override fun moveKeyframe(id: Long, key: String, mt: Long, to: Float) {
         scope.launch { editLock.withLock {
             val (c, _, _) = find(id) ?: return@launch
@@ -3061,9 +3114,37 @@ class ProjectController(
         refresh()
     }
 
+    /**
+     * The whole motion back to the start: position at the frame's center, scale 100 %, no rotation, opacity 100 % – and
+     * their keyframes gone (a value set on an animated property only changed the keyframe at the playhead, so Reset
+     * seemed to do nothing on a clip with a zoom preset). One undo step.
+     */
     override fun resetMotion(id: Long) {
-        val q = snapshot.sequence ?: return
-        setProps(id, q.width / 2f, q.height / 2f, 100f, 0f, 100f)
+        scope.launch { editLock.withLock {
+            val c = find(id)?.first ?: return@launch
+            val q = snapshot.sequence ?: return@launch
+            group(Str.t(R.string.properties_reset)) {
+                for (key in listOf(KfKeys.POSITION, KfKeys.SCALE, KfKeys.ROTATION, KfKeys.OPACITY)) {
+                    if (!c.kf.containsKey(key)) continue
+                    val (eff, param) = KfKeys.engine(key)
+                    engine.tryExec("effects.toggleAnimation", JSONObject().put("clip", id).put("effect", eff).put("param", param)).onFailure { onMessage(friendly(it.message)) }
+                }
+                setParam(id, "motion", "position", JSONArray().put(q.width / 2.0).put(q.height / 2.0))
+                setParam(id, "motion", "scale", 100.0)
+                setParam(id, "motion", "rotation", 0.0)
+                setParam(id, "opacity", "opacity", 100.0)
+            }
+            refresh()
+        } }
+    }
+
+    override fun deleteKeyframe(id: Long, key: String, mt: Long) {
+        scope.launch { editLock.withLock {
+            val (eff, param) = KfKeys.engine(key)
+            engine.tryExec("effects.deleteKeyframe", JSONObject().put("clip", id).put("effect", eff).put("param", param).put("mediaTime", mt))
+                .onFailure { onMessage(friendly(it.message)) }
+            refresh()
+        } }
     }
 
     override fun setTransition(id: Long, edgeIn: Boolean, seconds: Float?) {

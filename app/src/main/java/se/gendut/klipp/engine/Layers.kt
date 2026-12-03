@@ -192,8 +192,8 @@ object LayerPlanner {
                     continue
                 }
                 // dip to white: a color tint (fx) instead of opacity toward black
-                // (Klipp Lab: the cinema fade - DIP_BLACK as a fade - goes the same way, as an fx)
-                fun fxFade(x: TransitionSnap?) = TransitionType.of(x?.effect ?: "").let { it == TransitionType.DIP_WHITE || it == TransitionType.DIP_BLACK }
+                // (the cinema fade – DIP_BLACK as a fade – goes the same way, as an fx)
+                fun fxFade(x: TransitionSnap) = TransitionType.of(x.effect).let { it == TransitionType.DIP_WHITE || it == TransitionType.DIP_BLACK }
                 val whiteIn = fadeIn?.takeIf { fxFade(it) }
                 val whiteOut = fadeOut?.takeIf { fxFade(it) }
                 // split the clip into segments so that each has at most one ramp

@@ -636,10 +636,9 @@ object CompositionBuilder {
         if (hasVideo && plan != null) {
             val fx = ArrayList<androidx.media3.common.Effect>(videoEffects(look))
             if (!multi && plan.blackFades.isNotEmpty()) fx += BlackFade(plan.blackFades, TimeBase(plan.length, plan.origin).also { times += it }, plan.rendered)
-            // Klipp Lab: the project's matte (black bars of a cinema shape, with its reveal) over the whole picture -
-            // before the titles and captions, which stay on top of it
-            // (not in a pre-rendered piece: playback draws it over the pieces too, and their files don't depend on it)
-            if (range == null) Matte17u.value?.let { m -> fx += MatteEffect(m, TimeBase(plan.length, plan.origin).also { times += it }) }
+            // the project's matte over the whole picture, before the titles and captions (which stay on top) – only in the
+            // finished picture (the export): the preview draws it itself (MatteOverlay), and pre-rendered pieces don't hold it
+            if (overlays && range == null) ProjectMatte.value?.let { m -> fx += MatteEffect(m, TimeBase(plan.length, plan.origin).also { times += it }) }
             if (overlays && plan.overlays.isNotEmpty()) {
                 if (!multi) fx.add(0, androidx.media3.effect.Presentation.createForWidthAndHeight(plan.width, plan.height, androidx.media3.effect.Presentation.LAYOUT_SCALE_TO_FIT))
                 // titles and captions as separate overlays (they can show at the same time); captions on top
@@ -1089,7 +1088,7 @@ class ProgramPlayback(private val context: Context) {
         cuts = runCatching { CompositionBuilder.playPlan(s, uriOf, chunks)?.let { CutSeek.cutsOf(it.layers.lastOrNull()) } }.getOrNull() ?: CutSeek.cutsOf(s)
         val key = "#render" + RenderCache.usedFiles(playable) + keyOf(s, uriOf) + "#hdr" + hdrMode + "#cache" + cacheUsage + "#preview" + VideoPipeline.previewShort + "/" + VideoPipeline.renderFull + "#dc" + DecodeCalibration.stamp + "#snap" + FrameSnap.revision + "#holds" + FrameHolds.revision + "#hv" + HoldVideos.revision + "#rev" + Reversals.revision + "#ar" + AudioRenders.revision + "#as" + AudioStreams.revision +
             // the film's reference and the preview's downscale follow the sources' sizes: a size that came late rebuilds
-            "#sizes" + SourceSizes.revision + (if (CompositionBuilder.testUnscaledFilm) "#unscaled" else "") + "#matte" + Matte17u.key()
+            "#sizes" + SourceSizes.revision + (if (CompositionBuilder.testUnscaledFilm) "#unscaled" else "")
         // the grades' values go directly to the shader passes; only which nodes exist requires a rebuild
         LiveGrades.publish(grades)
         if (!force && key == lastKey && hasContent) {
@@ -1518,15 +1517,27 @@ object Exporter {
             }
         }
         val out = File(context.cacheDir, "export_${System.currentTimeMillis()}.mp4")
+        // a bitrate above what the encoder lists goes on as chosen (encoders often take more); if the encoder refuses it,
+        // the export runs again with the listed highest
+        val listed = if (st.bitrateMbps > 0f) EncoderCaps.maxMbps(st.codec) else null
+        if (listed != null && st.bitrateMbps > listed + 0.5) st = st.copy(uncapped = true)
         // the temporary file is deleted whatever happens (error, cancel, failed first HDR attempt, done)
+        // the file's date: the first video clip's recording time, written into the file (Media3 copies the first input's,
+        // which may be a pre-rendered piece's or none), or the export's own
+        val firstDate = if (st.exportDate) null else runCatching {
+            q?.video.orEmpty().flatMap { it.clips }.filter { it.text == null && it.item > 0 }.minByOrNull { it.start }
+                ?.let { uriOf(it.item) }?.let { recordedAt(context, it) }
+        }.getOrNull()
+        val date = if (st.exportDate) System.currentTimeMillis() else firstDate
         try {
-            // Klipp Lab: File date › First clip - the first video clip's recording time, written into the file (Media3
-            // doesn't always carry it over, e.g. a Dolby Vision export came out dated now)
-            val firstDate = if (st.exportDate) null else runCatching {
-                q?.video.orEmpty().flatMap { it.clips }.filter { it.text == null }.minByOrNull { it.start }
-                    ?.let { uriOf(it.item) }?.let { recordedAt(context, it) }
-            }.getOrNull()
-            return exportTo(context, comp, out, name, st, tenBit, expect, onProgress, firstDate)
+            val r = exportTo(context, comp, out, name, st, tenBit, expect, onProgress, date)
+            val e = r.exceptionOrNull() as? androidx.media3.transformer.ExportException
+            if (st.uncapped && e != null && e.errorCode in androidx.media3.transformer.ExportException.ERROR_CODE_ENCODER_INIT_FAILED..androidx.media3.transformer.ExportException.ERROR_CODE_ENCODING_FORMAT_UNSUPPORTED) {
+                se.gendut.klipp.CrashReport.note("export: the encoder refused ${st.bitrateMbps} Mbit/s (lists $listed) – again at its highest")
+                out.delete()
+                return exportTo(context, comp, out, name, st.copy(uncapped = false), tenBit, expect, onProgress, date)
+            }
+            return r
         } finally {
             out.delete()
         }
@@ -1579,7 +1590,7 @@ object Exporter {
             .setEnableFallback(true)
             .setRequestedVideoEncoderSettings(v.build())
             .setRequestedAudioEncoderSettings(androidx.media3.transformer.AudioEncoderSettings.Builder().setBitrate(st.audioKbps * 1000).build())
-            .build()
+            .build().also { it.ignoreBitrateCap = st.uncapped }
     }
 
     private val avcHighSupported: Boolean by lazy {
@@ -1590,13 +1601,13 @@ object Exporter {
         }.getOrDefault(false)
     }
 
-    /** Klipp Lab: when a video was recorded (its own creation time), ms; null if it doesn't say. */
+    /** When a video was recorded (its own creation time), ms; null if it doesn't say. */
     private fun recordedAt(context: Context, uri: Uri): Long? {
         val r = android.media.MediaMetadataRetriever()
         return try {
             r.setDataSource(context, uri)
             val d = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DATE) ?: return null
-            // "yyyyMMddTHHmmss.SSSZ" (sometimes without the milliseconds)
+            // "yyyyMMddTHHmmss.SSSZ" (sometimes without the milliseconds); 1904 and 1970 = no date
             val digits = d.filter { it.isDigit() }
             if (digits.length < 14 || digits.startsWith("1904") || digits.startsWith("1970")) return null
             val f = java.text.SimpleDateFormat("yyyyMMddHHmmss", java.util.Locale.ROOT).apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }
@@ -1604,16 +1615,15 @@ object Exporter {
         } catch (_: Exception) { null } finally { runCatching { r.release() } }
     }
 
-    private suspend fun exportTo(context: Context, comp: Composition, out: File, name: String, st: ExportSettings, tenBit: Boolean, expect: Pair<Int, Int>?, onProgress: (Int) -> Unit, firstDate: Long? = null): Result<Uri> {
+    private suspend fun exportTo(context: Context, comp: Composition, out: File, name: String, st: ExportSettings, tenBit: Boolean, expect: Pair<Int, Int>?, onProgress: (Int) -> Unit, date: Long? = null): Result<Uri> {
         val result = transform(context, comp, out, st, tenBit, expect = expect, onProgress = onProgress)
         result.exceptionOrNull()?.let { return Result.failure(it) }
+        // the file's date as chosen (see ExportSettings.exportDate)
+        if (date != null) runCatching { Mp4Date.set(out, date) }.onFailure { se.gendut.klipp.CrashReport.note("export date: ${it.message}") }
         // the copy stops at a cancel (its half entry removed) up to the moment it is published; once published, the file
         // stays and the export counts as saved even if a cancel comes after (ExportGuard knows – ExportJobs says it)
         return withContext(Dispatchers.IO) {
             val job = coroutineContext[kotlinx.coroutines.Job]
-            // Klipp Lab: the export's own date instead of the first clip's (Export settings › File date)
-            if (st.exportDate) runCatching { Mp4Date.setNow(out) }.onFailure { se.gendut.klipp.CrashReport.note("export date: ${it.message}") }
-            else if (firstDate != null) runCatching { Mp4Date.setNow(out, firstDate) }.onFailure { se.gendut.klipp.CrashReport.note("export date: ${it.message}") }
             runCatching {
                 // the folder chosen for exports; one that can't be reached (its grant taken back, the card out, the
                 // folder gone) is said, and the file goes to Movies/Klipp rather than being lost after the whole render

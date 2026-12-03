@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.widthIn
@@ -272,14 +273,16 @@ internal fun Transport(state: EditorState) {
     val playR by animateDpAsState(if (state.playing) 24.dp else 18.dp, spring(0.45f, 500f), label = "pr")
     Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-            // Klipp Lab: loop – at the end, playback starts again from the start (accent while on)
-            RoundIcon(Ic.Loop, stringResource(R.string.app_loop), tint = if (state.loop) K.Primary else K.OnSurfaceVar, modifier = Modifier.size(38.dp).testTag("loop")) {
-                state.loop = !state.loop
-            }
-            RoundIcon(Ic.Prev, stringResource(R.string.app_prev_frame), tint = K.OnSurfaceVar, modifier = Modifier.size(40.dp)) {
+            // loop: at the end, playback starts again from the start (the accent while on). The three share the space
+            // left of the edit buttons evenly, each at most 44 dp – on a narrow phone they all get smaller, rather than
+            // the last one squeezed to a sliver
+            val each = Modifier.weight(1f, fill = false).sizeIn(maxWidth = 44.dp, maxHeight = 44.dp)
+            RoundIcon(Ic.Loop, stringResource(if (state.loop) R.string.app_loop_off else R.string.app_loop), tint = if (state.loop) K.Primary else K.OnSurfaceVar,
+                modifier = each.testTag("loop").semantics { selected = state.loop }, helpTag = "loop") { state.loop = !state.loop }
+            RoundIcon(Ic.Prev, stringResource(R.string.app_prev_frame), tint = K.OnSurfaceVar, modifier = each) {
                 state.playing = false; state.playhead = snapFrame((state.playhead - FRAME).coerceAtLeast(0f))
             }
-            RoundIcon(Ic.Next, stringResource(R.string.app_next_frame), tint = K.OnSurfaceVar, modifier = Modifier.size(40.dp)) {
+            RoundIcon(Ic.Next, stringResource(R.string.app_next_frame), tint = K.OnSurfaceVar, modifier = each) {
                 state.playing = false; state.playhead = snapFrame(state.playhead + FRAME)
             }
         }
@@ -659,8 +662,8 @@ internal fun DockAction(item: DockItem, modifier: Modifier = Modifier) {
         modifier.height(64.dp).pressPop(src, 0.88f)
             .then(if (item.tag != null) Modifier.testTag(item.tag) else Modifier)
             .semantics { selected = item.primary; item.desc?.let { contentDescription = it } }
-            // Klipp Lab: long-press help (the help text, else the action's description)
-            .combinedClickable(interactionSource = src, indication = null, onLongClick = onLongHelp17u(item.label, Help17uText.of(item.tag) ?: item.desc)) {
+            // a long press: what it does (its help text, else its description)
+            .combinedClickable(interactionSource = src, indication = null, onLongClick = longHelp(item.label, HelpTexts.of(item.tag) ?: item.desc)) {
                 if (item.strong) haptics.heavy() else haptics.press(); item.onClick()
             },
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1253,7 +1256,7 @@ internal fun CutBar(state: EditorState, modifier: Modifier) {
                 Modifier.sideScroll().padding(horizontal = 12.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
             ) {
-                val types = if (audio) listOf(TransitionType.CROSS) else TransitionType.BETWEEN
+                val types = if (audio) listOf(TransitionType.CROSS) else TransitionType.entries.toList()
                 for (ty in types) ChoiceTile(if (audio) stringResource(R.string.app_crossfade) else ty.label, false, "cut:${ty.effect}") { add(ty.effect) }
             }
             Row(Modifier.padding(start = 16.dp, end = 12.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1327,7 +1330,7 @@ internal fun TransitionCard(state: EditorState, modifier: Modifier) {
                 Modifier.sideScroll().padding(horizontal = 12.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
             ) {
-                for (ty in if (between) TransitionType.BETWEEN else TransitionType.FADES) {
+                for (ty in if (between) TransitionType.entries.toList() else TransitionType.FADES) {
                     val label = when {
                         between -> ty.label
                         ty == TransitionType.DIP_WHITE -> stringResource(R.string.app_to_white)

@@ -714,37 +714,9 @@ private fun NodeTools(
     var wbPicking by remember { mutableStateOf(false) }
     // the log curve the clip's camera says it recorded in (e.g. Panasonic V-Log): OpenDRT and film start from it
     val logHint = se.gendut.klipp.engine.CameraLog.of(current.uri)
-    // Klipp Lab: previews for the LUT browser – the frame at the playhead (small), graded with each LUT in this node
-    val lutTick = remember(current) { derivedStateOf { (current.srcAt(state.playhead) * 2).roundToInt() } }.value
-    val lutFrame by produceState<Bitmap?>(null, current.uri, lutTick, editor, state.playing) {
-        if ((editor != 3 && editor != 6) || state.playing) return@produceState
-        val uri = current.uri ?: return@produceState
-        val f = Frames.load(ctx, uri, current.srcAt(state.playhead), exact = false) ?: return@produceState
-        value = withContext(Dispatchers.Default) {
-            val b = f.asAndroidBitmap()
-            Bitmap.createScaledBitmap(b, 192, (192f * b.height / b.width).roundToInt().coerceAtLeast(1), true)
-        }
-    }
-    // the grade without this node's LUT: choosing another LUT doesn't redraw the previews
-    val lutBase = gs.of(current.id).let { g -> g.copy(nodes = g.nodes.map { if (it.id == node.id) it.copy(lut = null, lutMix = 1f) else it }) }
-    val lutPreview: LutPreview? = remember(lutFrame, lutBase, node.id) {
-        val frame = lutFrame ?: return@remember null
-        val sec = current.srcAt(state.playhead)
-        val gate = kotlinx.coroutines.sync.Semaphore(2)
-        val p: LutPreview = { lut ->
-            gate.withPermit {
-                withContext(Dispatchers.Default) {
-                    val g = lutBase.copy(nodes = lutBase.nodes.map { if (it.id == node.id) it.copy(lut = lut, lutMix = 1f) else it })
-                    runCatching { g.at(sec).applyTo(frame).asImageBitmap() }.getOrNull()
-                }
-            }
-        }
-        p
-    }
-    // Klipp Lab: previews for the film browser – the same small frame through each film (or paper) in this node. A film
-    // is baked first (about 36,000 points through spektrafilm's chain), two at a time, kept in [FilmPreviewCache] (a
-    // closed strip or another tab doesn't bake them again while the frame and the rest of the grade stay); each
-    // bake's time goes to film_previews.txt
+    // previews for the LUT browser – the frame at the playhead (small), graded with each LUT in this node
+    val lutPreview = rememberLutPreview(state, gs, current, node.id, editor == 3)
+    val (filmPreview, filmDetail) = rememberFilmPreviews(state, gs, current, node.id, editor == 6)
     // Klipp Lab: a MotionCam / CRAW clip's develop curve - its grade keeps no input for the default S-Log3 develop
     // ...and a 10-bit clip with nothing said about it (a log APV from the camera, George's mod S-Log3): the curve the
     // clip's Input (EI) panel shows by default, S-Log3 - an 8-bit one stays Rec.709 (its film started on Rec.709 before)
@@ -758,81 +730,6 @@ private fun NodeTools(
                     if (!hdr && ten >= 10) se.gendut.klipp.engine.OpenDrt.Input.SLOG3.key else null
                 }
         }
-    }
-    val filmBase = gs.of(current.id).let { g -> g.copy(nodes = g.nodes.map { if (it.id == node.id) it.copy(film = null) else it }) }
-    val filmPreview: FilmPreview? = remember(lutFrame, filmBase, node.id) {
-        val frame = lutFrame ?: return@remember null
-        val sec = current.srcAt(state.playhead)
-        val gate = kotlinx.coroutines.sync.Semaphore(2)  // Klipp Lab: two at a time (each ~0.2-1 s on one core)
-        val log = java.io.File(ctx.getExternalFilesDir(null), "film_previews.txt")
-        val where = "${current.uri}|$lutTick"
-        val p: FilmPreview = { film ->
-            val key = FilmPreviewCache.Key(where, filmBase, node.id, film, false)
-            FilmPreviewCache.get(key) ?: gate.withPermit {
-                FilmPreviewCache.get(key) ?: withContext(Dispatchers.Default) {
-                    val t0 = System.nanoTime()
-                    val g = filmBase.copy(nodes = filmBase.nodes.map { if (it.id == node.id) it.copy(film = film) else it })
-                    se.gendut.klipp.engine.FilmFx.noCache.set(true)
-                    val made1 = try { runCatching { g.at(sec).applyTo(frame).asImageBitmap() }.getOrNull() } finally { se.gendut.klipp.engine.FilmFx.noCache.set(false) }
-                    made1?.also { img ->
-                        FilmPreviewCache.put(key, img)
-                        runCatching { log.appendText("${java.time.LocalTime.now().withNano(0)} ${film.film}/${film.print}: ${(System.nanoTime() - t0) / 1_000_000} ms\n") }
-                    }
-                }
-            }
-        }
-        p
-    }
-    // Klipp Lab: the diffusion filters' cards – a filter shows around the lights, so the frame is made bigger (640 px),
-    // the film goes over all of it (its spread is measured on the whole picture) and the card is the brightest third
-    val detailFrame by produceState<Pair<Bitmap, android.graphics.Rect>?>(null, current.uri, lutTick, editor, state.playing) {
-        if (editor != 6 || state.playing) return@produceState
-        val uri = current.uri ?: return@produceState
-        val f = Frames.load(ctx, uri, current.srcAt(state.playhead), exact = false) ?: return@produceState
-        value = withContext(Dispatchers.Default) {
-            val b = f.asAndroidBitmap()
-            val w = 640; val h = (640f * b.height / b.width).roundToInt().coerceAtLeast(9)
-            val big = Bitmap.createScaledBitmap(b, w, h, true)
-            val cw = w / 3; val ch = (cw * 9 / 16).coerceAtMost(h)
-            val px = IntArray(w * h).also { big.getPixels(it, 0, w, 0, 0, w, h) }
-            var best = -1.0; var bx = 0; var by = 0
-            for (y in 0..(h - ch) step 8) for (x in 0..(w - cw) step 8) {
-                var sum = 0.0
-                for (yy in y until y + ch step 6) for (xx in x until x + cw step 6) {
-                    val c = px[yy * w + xx]
-                    val l = 0.2126 * ((c shr 16) and 255) + 0.7152 * ((c shr 8) and 255) + 0.0722 * (c and 255)
-                    sum += l * l
-                }
-                if (sum > best) { best = sum; bx = x; by = y }
-            }
-            big to android.graphics.Rect(bx, by, bx + cw, by + ch)
-        }
-    }
-    val filmDetail: FilmPreview? = remember(detailFrame, filmBase, node.id) {
-        val (frame, rect) = detailFrame ?: return@remember null
-        val sec = current.srcAt(state.playhead)
-        val gate = kotlinx.coroutines.sync.Semaphore(2)  // Klipp Lab: two at a time (each ~0.2-1 s on one core)
-        val log = java.io.File(ctx.getExternalFilesDir(null), "film_previews.txt")
-        val where = "${current.uri}|$lutTick"
-        val p: FilmPreview = { film ->
-            val key = FilmPreviewCache.Key(where, filmBase, node.id, film, true)
-            FilmPreviewCache.get(key) ?: gate.withPermit {
-                FilmPreviewCache.get(key) ?: withContext(Dispatchers.Default) {
-                    val t0 = System.nanoTime()
-                    val g = filmBase.copy(nodes = filmBase.nodes.map { if (it.id == node.id) it.copy(film = film) else it })
-                    se.gendut.klipp.engine.FilmFx.noCache.set(true)
-                    val out = try { runCatching { g.at(sec).applyTo(frame) }.getOrNull() } finally { se.gendut.klipp.engine.FilmFx.noCache.set(false) }
-                    out?.let { o ->
-                        val r = android.graphics.Rect(rect.left * o.width / frame.width, rect.top * o.height / frame.height, rect.right * o.width / frame.width, rect.bottom * o.height / frame.height)
-                        Bitmap.createBitmap(o, r.left, r.top, r.width().coerceAtLeast(1), r.height().coerceAtLeast(1)).asImageBitmap()
-                    }?.also { img ->
-                        FilmPreviewCache.put(key, img)
-                        runCatching { log.appendText("${java.time.LocalTime.now().withNano(0)} detail ${film.diffusion}/${film.diffusionStrength}: ${(System.nanoTime() - t0) / 1_000_000} ms\n") }
-                    }
-                }
-            }
-        }
-        p
     }
     // the window can be dragged in the image when the window tab is open; key/dropper apply only to the selected clip and node
     androidx.compose.runtime.DisposableEffect(current.id, node.id, editor) {
@@ -898,20 +795,18 @@ private fun NodeTools(
                         }
                     })
                     3 -> NodeLutEditor(node, onLive = ::live, onCommit = ::commit, onImport = onImportLut, preview = lutPreview, logHint = logHint,
-                        filmBefore = node.film?.effectsOnly == false || gs.of(current.id).nodes.takeWhile { it.id != node.id }.any { it.film?.effectsOnly == false && !it.isNeutral },
-                        drtIgnored = ClipGrade.drtIgnored(gs.of(current.id), node.id))
-                    6 -> FilmEditor(node, onCommit = ::commit,
-                        // Klipp Lab: paused, a dragged film control also sets the node live, so the still on the picture
-                        // shows it – over a pre-rendered part the player plays the rendered file and showed nothing
-                        onLive = { if (!state.playing) gs.liveNode(current.id, it); gs.previewNode(current.id, it) },
+                        drtIgnored = ClipGrade.drtIgnored(gs.of(current.id), node.id),
+                        // Klipp Lab: the EI curve (picked by hand) first, then what the camera says, then another OpenDRT's, the RAW develop's
+                        clipInput = gs.of(current.id).let { g -> g.ei?.input ?: logHint?.key ?: g.nodes.firstNotNullOfOrNull { it.drt }?.input ?: rawOut })
+                    6 -> FilmEditor(node, onCommit = ::commit, onLive = { gs.previewNode(current.id, it) }, logHint = logHint,
                         preview = filmPreview, detail = filmDetail,
-                        // a held card: as a dragged control – the still on the picture is the grade with that film
-                        // (paused, a pre-rendered part plays its file, so the player alone showed nothing)
+                        // a held card: as a dragged control – the still on the picture is the grade with that film (the
+                        // project's matte stays over it: LivePreview draws it too)
                         onHold = { held ->
                             if (held != null) { gs.liveNode(current.id, held); gs.previewNode(current.id, held) }
                             else { gs.liveNode(current.id, node); gs.previewNode(current.id, node); scope.launch { gs.endLive() } }
                         },
-                        clipInput = gs.of(current.id).let { g -> g.ei?.input ?: g.nodes.firstNotNullOfOrNull { it.drt }?.input ?: rawOut }, logHint = logHint)
+                        clipInput = gs.of(current.id).let { g -> g.ei?.input ?: g.nodes.firstNotNullOfOrNull { it.drt }?.input ?: rawOut })
                     4 -> QualifierEditor(current.id, node, gs, onLive = ::live, onCommit = ::commit, onPick = {
                         if (gs.pick != null) { gs.pick = null; return@QualifierEditor }
                         val clip = current
@@ -986,6 +881,69 @@ internal fun rememberLutPreview(state: EditorState, gs: GradeState, current: Col
     }
 }
 
+/**
+ * Previews for the film browser's cards: the same small frame as the LUT browser's through each film (or paper) in node
+ * [nodeId]; [detail] the brightest third of a bigger frame (640 px), where the format's halation and the diffusion
+ * filters show. A film is baked first (about 36,000 points through spektrafilm's chain), two at a time, kept in
+ * [FilmPreviewCache] while the frame and the rest of the grade stay the same.
+ */
+@Composable
+internal fun rememberFilmPreviews(state: EditorState, gs: GradeState, current: ColorClip, nodeId: Int, active: Boolean): Pair<FilmPreview?, FilmPreview?> {
+    val ctx = LocalContext.current
+    val tick = remember(current) { derivedStateOf { (current.srcAt(state.playhead) * 2).roundToInt() } }.value
+    val frames by produceState<Pair<Bitmap, Pair<Bitmap, android.graphics.Rect>>?>(null, current.uri, tick, active, state.playing) {
+        if (!active || state.playing) return@produceState
+        val uri = current.uri ?: return@produceState
+        val f = Frames.load(ctx, uri, current.srcAt(state.playhead), exact = false) ?: return@produceState
+        value = withContext(Dispatchers.Default) {
+            val b = f.asAndroidBitmap()
+            val small = Bitmap.createScaledBitmap(b, 192, (192f * b.height / b.width).roundToInt().coerceAtLeast(1), true)
+            val w = 640; val h = (640f * b.height / b.width).roundToInt().coerceAtLeast(9)
+            val big = Bitmap.createScaledBitmap(b, w, h, true)
+            // the brightest third (its squared luminance summed): where a filter's glow and the halation show
+            val cw = w / 3; val ch = (cw * 9 / 16).coerceAtMost(h)
+            val px = IntArray(w * h).also { big.getPixels(it, 0, w, 0, 0, w, h) }
+            var best = -1.0; var bx = 0; var by = 0
+            for (y in 0..(h - ch) step 8) for (x in 0..(w - cw) step 8) {
+                var sum = 0.0
+                for (yy in y until y + ch step 6) for (xx in x until x + cw step 6) {
+                    val c = px[yy * w + xx]
+                    val l = 0.2126 * ((c shr 16) and 255) + 0.7152 * ((c shr 8) and 255) + 0.0722 * (c and 255)
+                    sum += l * l
+                }
+                if (sum > best) { best = sum; bx = x; by = y }
+            }
+            small to (big to android.graphics.Rect(bx, by, bx + cw, by + ch))
+        }
+    }
+    val base = gs.of(current.id).let { g -> g.copy(nodes = g.nodes.map { if (it.id == nodeId) it.copy(film = null) else it }) }
+    return remember(frames, base, nodeId) {
+        val (small, bigRect) = frames ?: return@remember null to null
+        val (big, rect) = bigRect
+        val sec = current.srcAt(state.playhead)
+        val where = "${current.uri}|$tick"
+        val gate = kotlinx.coroutines.sync.Semaphore(2)
+        fun make(frame: Bitmap, crop: android.graphics.Rect?): FilmPreview = { film ->
+            val key = FilmPreviewCache.Key(where, base, nodeId, film, crop != null)
+            FilmPreviewCache.get(key) ?: gate.withPermit {
+                FilmPreviewCache.get(key) ?: withContext(Dispatchers.Default) {
+                    val g = base.copy(nodes = base.nodes.map { if (it.id == nodeId) it.copy(film = film) else it })
+                    // (the browser goes through every film: its setups aren't kept, see FilmFx.noCache)
+                    se.gendut.klipp.engine.FilmFx.noCache.set(true)
+                    val out = try { runCatching { g.at(sec).applyTo(frame) }.getOrNull() } finally { se.gendut.klipp.engine.FilmFx.noCache.set(false) }
+                    out?.let { o ->
+                        if (crop == null) o.asImageBitmap() else {
+                            val r = android.graphics.Rect(crop.left * o.width / frame.width, crop.top * o.height / frame.height, crop.right * o.width / frame.width, crop.bottom * o.height / frame.height)
+                            Bitmap.createBitmap(o, r.left, r.top, r.width().coerceAtLeast(1), r.height().coerceAtLeast(1)).asImageBitmap()
+                        }
+                    }?.also { FilmPreviewCache.put(key, it) }
+                }
+            }
+        }
+        make(small, null) to make(big, rect)
+    }
+}
+
 /** The tools drawn for this page lie flush with the rail; the shared editors keep their own margins. */
 @Composable
 private fun Flush(content: @Composable ColumnScope.() -> Unit) {
@@ -1007,7 +965,9 @@ private fun ClipInputEditor(gs: GradeState, clips: List<ColorClip>, current: Col
     val haptics = rememberHaptics()
     val g = gs.of(current.id)
     // (the curve: the clip's own, else the first OpenDRT node's, else S-Log3)
-    val ei = g.ei ?: se.gendut.klipp.engine.InputEi(g.nodes.firstNotNullOfOrNull { it.drt }?.input ?: se.gendut.klipp.engine.OpenDrt.Input.SLOG3.key)
+    // Klipp Lab: ...else what the camera says it recorded in (CameraLog - an Insta360 X6 clip's I-Log), before S-Log3
+    val ei = g.ei ?: se.gendut.klipp.engine.InputEi(g.nodes.firstNotNullOfOrNull { it.drt }?.input
+        ?: se.gendut.klipp.engine.CameraLog.of(current.uri)?.key ?: se.gendut.klipp.engine.OpenDrt.Input.SLOG3.key)
     fun keep(e: se.gendut.klipp.engine.InputEi) = e.takeIf { it.shot > 0 || it.hasWb || it.input != se.gendut.klipp.engine.OpenDrt.Input.SLOG3.key }
     fun set(e: se.gendut.klipp.engine.InputEi) = gs.set(current.id, gs.of(current.id).copy(ei = keep(e)))
     fun live(e: se.gendut.klipp.engine.InputEi) = gs.setLive(current.id, (gs.shown(current.id) ?: g).copy(ei = keep(e)))

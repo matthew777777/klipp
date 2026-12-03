@@ -225,7 +225,7 @@ fun SettingsScreen(onClose: () -> Unit, onCenterDefault: (Boolean) -> Unit = {},
     // (the empty parts take the touches too: the editor lies under the page)
     Column(Modifier.fillMaxSize().background(K.Bg).pointerInput(Unit) {}.safeArea().testTag("settings")) {
         var page by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(-1) }
-        val pageTitles = listOf(stringResource(R.string.settings_group_appearance), stringResource(R.string.settings_group_timeline), stringResource(R.string.settings_group_pipeline), stringResource(R.string.settings_group_playback), stringResource(R.string.settings_group_export), stringResource(R.string.settings_group_developer), stringResource(R.string.settings_group_help), stringResource(R.string.settings_group_about), stringResource(R.string.settings_group_experimental), stringResource(R.string.settings17u_storage), "Grading for beginners")
+        val pageTitles = listOf(stringResource(R.string.settings_group_appearance), stringResource(R.string.settings_group_timeline), stringResource(R.string.settings_group_pipeline), stringResource(R.string.settings_group_playback), stringResource(R.string.settings_group_export), stringResource(R.string.settings_group_developer), stringResource(R.string.settings_group_help), stringResource(R.string.settings_group_about), stringResource(R.string.settings_group_experimental), stringResource(R.string.guide_title), stringResource(R.string.settings17u_storage))
         val about = remember { AboutNav() }
         if (page >= 0) androidx.activity.compose.BackHandler { page = -1 }
         Row(Modifier.fillMaxWidth().height(60.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -245,12 +245,12 @@ fun SettingsScreen(onClose: () -> Unit, onCenterDefault: (Boolean) -> Unit = {},
                     if (!simple) {
                         CategoryRow(stringResource(R.string.settings_group_pipeline), stringResource(R.string.settings_cat_pipeline), Ic.Film, "set:cat:pipeline") { page = 2 }
                         CategoryRow(stringResource(R.string.settings_group_playback), stringResource(R.string.settings_cat_playback), Ic.Folder, "set:cat:playback") { page = 3 }
-                        CategoryRow(stringResource(R.string.settings17u_storage), stringResource(R.string.settings17u_cat_storage), Ic.Folder, "set:cat:storage") { page = 9 }
+                        CategoryRow(stringResource(R.string.settings17u_storage), stringResource(R.string.settings17u_cat_storage), Ic.Folder, "set:cat:storage") { page = 10 }
                         CategoryRow(stringResource(R.string.settings_group_export), stringResource(R.string.settings_cat_export), Ic.Download, "set:cat:export") { page = 4 }
                         CategoryRow(stringResource(R.string.settings_group_developer), stringResource(R.string.settings_cat_developer), Ic.Gear, "set:cat:developer") { page = 5 }
                     }
                     CategoryRow(stringResource(R.string.settings_group_help), stringResource(R.string.settings_cat_help), Ic.Bulb, "set:cat:help") { page = 6 }
-                    CategoryRow("Grading for beginners", "Log footage to a finished image, step by step", Ic.Wheels, "set:cat:grading") { page = 10 }
+                    CategoryRow(stringResource(R.string.guide_title), stringResource(R.string.guide_cat), Ic.Wheels, "set:cat:grading") { page = 9 }
                     CategoryRow(stringResource(R.string.settings_group_about), stringResource(R.string.settings_cat_about), Ic.Transcript, "set:cat:about") { page = 7 }
                     }
                     // simple mode and the magnetic timeline: still being built (in both modes – simple mode is left here)
@@ -371,7 +371,7 @@ fun SettingsScreen(onClose: () -> Unit, onCenterDefault: (Boolean) -> Unit = {},
 
                 }
                 // Klipp Lab: Storage – everything the app keeps on the phone, each with its Clear, and the warning limit
-                9 -> PanelCard(Modifier.padding(top = 8.dp)) {
+                10 -> PanelCard(Modifier.padding(top = 8.dp)) {
             StorageSummary(ctx)
             Storage17uRows(ctx)
             Proxy17uRow(ctx)
@@ -436,6 +436,7 @@ fun SettingsScreen(onClose: () -> Unit, onCenterDefault: (Boolean) -> Unit = {},
             }, Modifier.padding(horizontal = 16.dp, vertical = 10.dp).testTag("set:showTips"))
             if (reset) Text(stringResource(R.string.settings_help_tips_back), color = K.OnSurfaceVar, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp).testTag("set:tipsBack"))
                 }
+                9 -> PanelCard(Modifier.padding(top = 8.dp)) { GradingGuide() }
                 8 -> PanelCard(Modifier.padding(top = 8.dp)) {
             // simple mode and the magnetic timeline: off, the app is advanced mode on tracks (the choices kept for later)
             var on by remember { mutableStateOf(experimental) }
@@ -454,7 +455,6 @@ fun SettingsScreen(onClose: () -> Unit, onCenterDefault: (Boolean) -> Unit = {},
             }
                 }
                 7 -> AboutPage(about)
-                10 -> PanelCard(Modifier.padding(top = 8.dp)) { Grading17uGuide() }
             }
         }
     }
@@ -545,29 +545,30 @@ private fun AccentTones() {
  */
 @Composable
 private fun StorageSummary(ctx: android.content.Context) {
-    data class Use(val proxies: Long, val cache: Long, val renders: Long, val other: Long, val free: Long, val mcraw: Long = 0L)
-    var use by remember { mutableStateOf<Use?>(null) }
+    var use by remember { mutableStateOf<se.gendut.klipp.engine.StorageUse.Use?>(null) }
     androidx.compose.runtime.LaunchedEffect(se.gendut.klipp.engine.Proxies.revision, se.gendut.klipp.engine.NodeCache.revision,
-        se.gendut.klipp.engine.RenderCache.revision, se.gendut.klipp.engine.HoldVideos.revision,
-        se.gendut.klipp.engine.McrawStore17u.revision) {
-        use = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            fun dirSize(name: String) = java.io.File(ctx.filesDir, name).walkBottomUp().filter { it.isFile }.sumOf { it.length() }
-            Use(
-                se.gendut.klipp.engine.Proxies.size(ctx), se.gendut.klipp.engine.NodeCache.size(ctx), se.gendut.klipp.engine.RenderCache.bytes(),
-                dirSize("holds") + dirSize("reversed") + dirSize("prores"),
-                runCatching { android.os.StatFs(ctx.filesDir.path).availableBytes }.getOrDefault(0L),
-                se.gendut.klipp.engine.McrawStore17u.bytes(ctx), // Klipp Lab: the MCRAW develops count in the total
-            )
-        }
+        se.gendut.klipp.engine.RenderCache.revision, se.gendut.klipp.engine.HoldVideos.revision, se.gendut.klipp.engine.McrawStore17u.revision) {
+        // (the MotionCam develops count in the total; their own row below says how much)
+        use = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { se.gendut.klipp.engine.StorageUse.use(ctx) }
     }
     val u = use ?: return
     val gb = { b: Long -> b / 1e9 }
     Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp).testTag("set:storage")) {
-        Text(stringResource(R.string.settings_storage_summary, gb(u.proxies + u.cache + u.renders + u.other + u.mcraw), gb(u.free)),
+        Text(stringResource(R.string.settings_storage_summary, gb(u.total), gb(u.free)),
             color = K.OnSurface, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
         Text(stringResource(R.string.settings_storage_parts, gb(u.proxies), gb(u.cache), gb(u.renders), gb(u.other)),
             color = K.OnSurfaceVar, fontSize = 12.sp)
         if (u.free < LOW_SPACE) Text(stringResource(R.string.settings_storage_low), color = K.Error, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
+    }
+    // the warning's limit: said when a project is opened
+    var lim by remember { mutableStateOf(se.gendut.klipp.engine.StorageUse.limitGb(ctx)) }
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+        Text(stringResource(R.string.settings_storage_warn), color = K.OnSurface, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        Text(stringResource(R.string.settings_storage_warn_hint), color = K.OnSurfaceVar, fontSize = 12.sp)
+        Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (v in se.gendut.klipp.engine.StorageUse.LIMITS_GB)
+                ToggleChip(if (v == 0) stringResource(R.string.properties_off) else "$v GB", lim == v, { lim = v; se.gendut.klipp.engine.StorageUse.setLimitGb(ctx, v) }, Modifier.testTag("set:warnGb$v"))
+        }
     }
 }
 

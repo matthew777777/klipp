@@ -448,4 +448,30 @@
         <item quantity="one">Radera %1$d projekt?</item>
         <item quantity="other">Radera %1$d projekt?</item>
     </plurals>
+    <string name="exportui_file_date">Datum</string>
+    <string name="exportui_date_first_clip">Första klippet</string>
+    <string name="exportui_date_export">Exporttid</string>
+    <string name="settings_storage_warn">Varna när Klipp använder mer än</string>
+    <string name="settings_storage_warn_hint">Kontrolleras när ett projekt öppnas</string>
+    <string name="storage_warning">Klipp använder %1$.1f GB, mer än dina %2$d GB (proxyfiler %3$.1f · cache %4$.1f · renderingar %5$.1f · övrigt %6$.1f GB). Inställningar → Uppspelning för att rensa.</string>
+    <string name="videopicker_sort_newest">Nyast</string>
+    <string name="videopicker_sort_oldest">Äldst</string>
+    <string name="videopicker_sort_name">Namn</string>
+    <string name="videopicker_sort_longest">Längst</string>
+    <string name="videopicker_sort_largest">Störst</string>
+    <string name="videopicker_select_all">Markera alla</string>
+    <string name="matte_title">Filmband (svarta band)</string>
+    <string name="matte_hint">Svarta band över hela bilden; rutan behåller sin storlek, titlar och undertexter ligger ovanpå</string>
+    <string name="matte_reveal">Glid in/ut</string>
+    <string name="matte_reveal_none">Ingen</string>
+    <string name="matte_reveal_open">Öppna vid spelhuvudet</string>
+    <string name="matte_reveal_close">Stäng vid spelhuvudet</string>
+    <string name="matte_seconds">%1$d s</string>
+    <string name="matte_reveal_when">Från %1$s, under %2$d s</string>
+    <string name="projectsscreen_cinema_format">Bio %1$s · %2$s</string>
+    <string name="projectsscreen_cinema_from">Bioformaten är beskurna ur klippens %1$d×%2$d</string>
+    <string name="projectsscreen_clips_fill">Fyll rutan (beskär)</string>
+    <string name="projectsscreen_clips_fit">Passa in (svarta kanter)</string>
+    <string name="projectsscreen_clips_title">Klipp i rutan</string>
+    <string name="projectsscreen_clips_hint">Gäller alla klipp, också de du lägger till senare. Ett klipp du skalar för hand behåller sin egen storlek.</string>
 </resources>

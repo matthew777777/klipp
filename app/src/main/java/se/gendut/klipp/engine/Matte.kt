@@ -17,9 +17,10 @@ import androidx.media3.effect.GlShaderProgram
 import org.json.JSONObject
 
 /**
- * Klipp Lab: a matte - black bars of a cinema shape ([aspect], width / height) over the whole picture, the frame keeping
- * its size: bars at the top and bottom for a wider shape, at the sides for a narrower one. [reveal]: none, [OPEN] (the
- * bars open to the whole frame) or [CLOSE] (they close in), over [dur] seconds from timeline time [at].
+ * A matte: black bars of a cinema shape ([aspect], width / height) over the whole picture, the frame keeping its size –
+ * bars at the top and bottom for a wider shape, at the sides for a narrower one. Titles and captions stay on top.
+ * [reveal]: none, [OPEN] (the bars open to the whole frame) or [CLOSE] (they close in), over [dur] seconds from timeline
+ * time [at].
  */
 data class Matte(val aspect: Float, val reveal: Int = NONE, val at: Double = 0.0, val dur: Double = 2.0) {
 
@@ -54,19 +55,21 @@ data class Matte(val aspect: Float, val reveal: Int = NONE, val at: Double = 0.0
     }
 }
 
-/** Klipp Lab: the project's matte (saved with the project, see App's extra data); null = none. */
-object Matte17u {
+/**
+ * The open project's matte (saved with the project in its extra data); null = none. The preview draws it itself, over
+ * every picture it shows (player, layers, stills) and under the titles – never through the player, so changing a grade
+ * or a film can't make it flash away; the export draws it with [MatteEffect].
+ */
+object ProjectMatte {
     var value by mutableStateOf<Matte?>(null)
     /** The shapes offered. */
     val ASPECTS = listOf(1.85f, 2.0f, 2.2f, 2.39f, 2.76f)
     fun label(a: Float) = "%.2f".format(java.util.Locale.ROOT, a).trimEnd('0').trimEnd('.')
-    /** For playback's rebuild key. */
-    fun key(): String = value?.toJson()?.toString() ?: "-"
     fun toJson(): Any = value?.toJson() ?: JSONObject.NULL
     fun load(o: JSONObject?) { value = Matte.fromJson(o) }
 }
 
-/** The matte drawn over the whole picture (the composition's effects, before the titles). */
+/** The matte drawn over the whole picture in the export (the composition's effects, before the titles). */
 @OptIn(UnstableApi::class)
 class MatteEffect(private val m: Matte, private val time: TimeBase) : GlEffect {
     override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram = Program(m, time, useHdr)

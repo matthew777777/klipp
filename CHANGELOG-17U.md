@@ -9,6 +9,30 @@ The fork's priority: log video, above all from George's camera mods for the Xiao
 other log profiles, HLG out); their Dolby Vision video next. All while staying a general video editor for any phone
 and any footage.
 
+## 0.23.0-alpha.7-17u.1
+
+Based on Klipp 0.23.0-alpha.7. Everything below was tested on a Xiaomi 17 Ultra.
+
+- Insta360 I-Log, now tested on X6 clips (InstaFrame, and a 360 reframed in Insta360's app): the colours match
+  Insta360's own I-Log LUT. A clip straight from the X6 names its colour profile at the end of the file, and Klipp Lab
+  reads it: Color says the camera recorded the clip in Insta360 I-Log, and the clip's EI curve and a new OpenDRT start
+  from it (before, a 10-bit clip that names no log started from S-Log3). A clip exported from Insta360's app keeps the
+  I-Log picture but no longer names it: pick Insta360 I-Log by hand.
+- A new OpenDRT starts from the curve set by hand on the clip's EI chip (it started from S-Log3).
+- Import: tags on the video cards - the log curve the file names (I-LOG, D-LOG, V-LOG, S-LOG3), INSTA360 for a file
+  from Insta360's app that names no colour profile, 10-BIT and the codec (HEVC, H.264, ProRes, CineForm, APV, AV1) -
+  read once per file, in the background. A Log chip shows only the videos that say they were recorded in log.
+- Monitor: a dragged picture stops at the frame's edge for good, so a drag never shows black - Klipp 0.23.0-alpha.7's
+  stop lets it go when pushed on. The Position sliders still move it anywhere.
+- Merged Klipp 0.23.0-alpha.7 (Flabbjaxaren). It takes several of Klipp Lab's ideas into Klipp, in his own code:
+  CineForm import, the matte and the cinema formats with Fill / Fit, the stop at the frame's edge, the film cards, the
+  picker's sort, Select all and pull to refresh, Loop, Zoom in / out, the 3 / 5 s and Cinema fades, bitrates above the
+  encoder's range, the export's file date, the storage warning and the ProRes source still converting. Klipp Lab now
+  uses his versions of these; Punch-in and Shake, Delete, the Pictures chip, the RAW tab and the Storage page stay
+  Klipp Lab's. New from him: long-press help on 235 controls, Settings › Grading for beginners, and Fill / Fit kept as
+  the project's setting, which clips added later follow.
+- His hardening of the Cinematic RAW (.CRAW) decoder against damaged files, left out by the 0.23.0-alpha.6 merge, is in.
+
 ## 0.23.0-alpha.6-17u.1
 
 Based on Klipp 0.23.0-alpha.6.

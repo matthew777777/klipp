@@ -477,16 +477,12 @@ fun PlaybackSync(
                     continue
                 }
                 when {
-                    // Klipp Lab: loop on – from the start again
-                    p.playbackState == Player.STATE_ENDED -> if (state.loop) {
-                        state.playhead = 0f
-                        val e = playback.start(0.0)
-                        if (e != null) { onError(e); state.playing = false }
-                    } else {
-                        // Klipp Lab: at the end, back to the start (the picture was black at the very end)
-                        state.playing = false
-                        state.playhead = 0f
-                    }
+                    // at the end: stop, or with Loop on from the start again
+                    p.playbackState == Player.STATE_ENDED -> if (state.loop && state.projectEnd > 0f) {
+                        state.playhead = 0f; loopHead[0] = 0f
+                        playback.start(0.0)?.let { e -> onError(e); state.playing = false }
+                        lastPos = -1.0; stuckFrames = 0
+                    } else state.playing = false
                     // the player paused itself (e.g. headphones unplugged) – not while its start waits for the first frame
                     !p.playWhenReady -> if (!playback.startPending) state.playing = false
                     // after a reload the player is idle for a moment before it starts buffering – that is not a
@@ -1120,7 +1116,8 @@ fun ProgramStack(
         UpperLayers(controller, state, playback.player, gradeOf = { gs?.grades?.get(it) },
             look = if (wholeLook) se.gendut.klipp.engine.Look.NONE else playback.look, gradesKey = gs?.revision, titles = !wholeLook)
     }
-    if (wholeLook) ProgramTitles(controller, state, { gs?.grades?.get(it) }, gs?.revision)
+    // (the matte outside the look, as in the export: its bars stay black)
+    if (wholeLook) { MatteOverlay(state); ProgramTitles(controller, state, { gs?.grades?.get(it) }, gs?.revision) }
 }
 
 @OptIn(UnstableApi::class)

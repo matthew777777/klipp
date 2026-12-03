@@ -347,7 +347,11 @@ interface PropsBackend {
      * the playhead, for punch-in and shake). One undo step.
      */
     fun applyMotionPreset(id: Long, preset: String, at: Float) {}
+    /** A ready-made movement on clip [id] as Scale keyframes: [zoomIn] true = a slow push in over the whole clip, false = out. */
+    fun applyZoomPreset(id: Long, zoomIn: Boolean) {}
     fun moveKeyframe(id: Long, key: String, mt: Long, to: Float) {}
+    /** Removes the keyframe [mt] (its media time) of property [key]. */
+    fun deleteKeyframe(id: Long, key: String, mt: Long) {}
     fun setInterpolation(id: Long, key: String, mt: Long, interp: String) {}
     /**
      * The keyframe's ease (see KfEase): linear, easy ease (both sides, 33 % influence), ease in, ease out or hold.
@@ -577,7 +581,7 @@ class EditorState(initial: List<Clip> = initialClips()) {
             playheadAt = v
         }
     var playing by mutableStateOf(false)
-    /** Klipp Lab: at the end, playback starts again from the start. */
+    /** Loop: at the film's end, playback starts again from the start. */
     var loop by mutableStateOf(false)
     var selected by mutableStateOf<Long?>(null)
     /** The sequence's tracks as the timeline's rows (see Tracks.kt): V_n … V1, A1 … A_m. Set with [setTrackRows]. */

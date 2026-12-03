@@ -18,6 +18,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -200,6 +201,8 @@ fun KlippApp(
 ) {
     // the sheets and dialogs show messages in their own window (MessageHost), not behind themselves
     CompositionLocalProvider(LocalToaster provides toaster) { KlippAppContent(state, ui, controller, toaster) }
+    // long-press help (one card for the whole app)
+    HelpHost()
 }
 
 @OptIn(kotlinx.coroutines.FlowPreview::class)
@@ -255,10 +258,10 @@ private fun KlippAppContent(
     // the clip whose "Follow person" sheet is open
     var followPersonFor by remember { mutableStateOf<Long?>(null) }
     var sourceMedia by remember { mutableStateOf<se.gendut.klipp.engine.MediaInfo?>(null) }
-    // Klipp Lab: a ProRes / CineForm item opens in the source once converted; before, a message says so
-    fun openableSource17u(m: se.gendut.klipp.engine.MediaInfo): Boolean {
+    // a ProRes / CineForm item opens in the source once converted (before that it has no file to show); a message says so
+    fun openableSource(m: se.gendut.klipp.engine.MediaInfo): Boolean {
         if (controller == null || controller.uriOf(m.id) != null) return true
-        toaster.show("${m.name} is still being converted - it opens when it's ready")
+        toaster.show(Str.t(R.string.app_source_still_converting, m.name))
         return false
     }
     /** The export job (it belongs to the export service, not to this screen: a new screen finds it running). */
@@ -642,14 +645,6 @@ private fun KlippAppContent(
             last = b
         }
     }
-    // Klipp Lab: the project's matte (kept by the app, not the engine): to playback and saved
-    if (playback != null) LaunchedEffect(playback) {
-        var last: String? = null
-        androidx.compose.runtime.snapshotFlow { se.gendut.klipp.engine.Matte17u.key() }.collect { k ->
-            if (last != null && k != last) { playback.refresh(state.playhead.toDouble()); controller?.requestSave() }
-            last = k
-        }
-    }
     // node cache: clips with a cached node render in the background a while after changes; a finished file → the player is rebuilt
     LaunchedEffect(controller) {
         if (controller == null) return@LaunchedEffect
@@ -769,7 +764,8 @@ private fun KlippAppContent(
         controller.extraSave = { gradeToJson(grade, mix).put("linkedSelection", state.linkedSelection).put("grades", gs.toJson())
             .put("transitionBlur", se.gendut.klipp.engine.TransitionLooks.toJson())
             .put("safeZone", org.json.JSONObject().put("platform", state.safeZone ?: "").put("alpha", state.safeZoneAlpha.toDouble()))
-            .put("matte", se.gendut.klipp.engine.Matte17u.toJson())
+            .put("matte", se.gendut.klipp.engine.ProjectMatte.toJson())
+            .put("fit", se.gendut.klipp.engine.ProjectFit.toJson())
             .put("magnetic", state.magSide.toJson()) }
         // the pieces get the clip's grade as part of the split (undone with it) – no separate color step
         controller.onSplit = { old, fresh ->
@@ -808,7 +804,8 @@ private fun KlippAppContent(
             se.gendut.klipp.engine.RenderCache.renderAll = false
             se.gendut.klipp.engine.RenderCache.halted = false
             se.gendut.klipp.engine.TransitionLooks.load(o.optJSONObject("transitionBlur"))
-            se.gendut.klipp.engine.Matte17u.load(o.optJSONObject("matte"))
+            se.gendut.klipp.engine.ProjectMatte.load(o.optJSONObject("matte"))
+            se.gendut.klipp.engine.ProjectFit.load(o)
             o.optJSONObject("safeZone").let { z ->
                 state.safeZone = se.gendut.klipp.engine.SafeZones.byKey(z?.optString("platform"))?.key
                 state.safeZoneAlpha = (z?.optDouble("alpha", 0.45) ?: 0.45).toFloat().coerceIn(0.1f, 0.9f)
@@ -1290,8 +1287,8 @@ private fun KlippAppContent(
         // At the bottom: undo/redo and the dock (the actions for what is selected, or the page's tabs), with what is
         // selected named above. Hidden on the edit page while the source is open – the timeline is needed then.
         // In landscape it sits under the picture on the left.
-        // Klipp Lab: only while the source is shown - a ProRes / CineForm source still converting has no file to show,
-        // the program monitor stays, and the bar with it (it was hidden with nothing in its place)
+        // hidden only while the source is shown: a source with no file yet (a ProRes clip still converting) leaves the
+        // program monitor in view, and the bar with it
         val sourceShown = sourceMedia?.let { m -> controller?.let { c -> c.revision; c.uriOf(m.id) } } != null
         val bottomBar by remember(sourceShown) { derivedStateOf { !sourceShown || page.value.roundToInt() != 0 } }
         AnimatedVisibility(
@@ -1368,8 +1365,8 @@ private fun KlippAppContent(
         }
 
         if (controller != null && sourcePlayback != null) {
-            MediaSheet(mediaOpen, remember(controller) { controllerLibrary(controller) }, ::openImport, onOpen = { if (openableSource17u(it)) { state.playing = false; playback?.player?.pause(); sourceMedia = it; mediaOpen = false; goTo(0) } }, onClose = { mediaOpen = false },
-                onOpenText = { if (openableSource17u(it)) { state.sourceInText = true; state.playing = false; playback?.player?.pause(); sourceMedia = it; mediaOpen = false; goTo(0) } })
+            MediaSheet(mediaOpen, remember(controller) { controllerLibrary(controller) }, ::openImport, onOpen = { if (openableSource(it)) { state.playing = false; playback?.player?.pause(); sourceMedia = it; mediaOpen = false; goTo(0) } }, onClose = { mediaOpen = false },
+                onOpenText = { if (openableSource(it)) { state.sourceInText = true; state.playing = false; playback?.player?.pause(); sourceMedia = it; mediaOpen = false; goTo(0) } })
             ExportOverlay(exportJob?.takeIf { it.active }?.percent) { se.gendut.klipp.engine.ExportJobs.cancel(se.gendut.klipp.engine.ExportJobs.Reason.USER) }
         }
 
@@ -1403,16 +1400,17 @@ private fun KlippAppContent(
             }
             if (showSettings) {
                 val q = controller.snapshot.sequence
-                // Klipp Lab: the clips' largest picture, for the cinema formats (read from the files, off the main thread)
+                // the matte, applied with Save
+                var matte by remember { mutableStateOf(se.gendut.klipp.engine.ProjectMatte.value) }
+                // the clips' largest picture, for the cinema formats (read from the files, off the main thread)
                 val source by androidx.compose.runtime.produceState<Pair<Int, Int>?>(null, controller.revision) { value = controller.largestSource() }
-                // Klipp Lab: the matte, applied with Save
-                var matte by remember { mutableStateOf(se.gendut.klipp.engine.Matte17u.value) }
                 ProjectSettingsDialog(
                     controller.currentName, q?.width ?: 1920, q?.height ?: 1080, controller.snapshot.fps, q?.sampleRate ?: 48000,
                     onDismiss = { showSettings = false },
                     source = source,
+                    fill = se.gendut.klipp.engine.ProjectFit.fill,
                     extra = {
-                        MatteSection17u(matte, state.playhead) { matte = it }
+                        MatteSection(matte, state.playhead) { matte = it }
                         PresetRow(stringResource(R.string.app_render_timeline), stringResource(R.string.app_render_timeline_hint), false) {
                             showSettings = false; se.gendut.klipp.engine.RenderCache.halted = false; se.gendut.klipp.engine.RenderCache.renderAll = true
                         }
@@ -1421,11 +1419,14 @@ private fun KlippAppContent(
                     },
                 ) { n, w, h, f, sr, fill ->
                     showSettings = false
-                    se.gendut.klipp.engine.Matte17u.value = matte
+                    if (matte != se.gendut.klipp.engine.ProjectMatte.value) { se.gendut.klipp.engine.ProjectMatte.value = matte; controller.requestSave() }
                     if (n != controller.currentName) controller.renameProject(controller.currentId, n)
+                    // the clips follow the project's Fill / Fit: on a new frame, or when the setting changes (a setting kept for clips added
+                    // later too)
+                    val fitChanged = fill != se.gendut.klipp.engine.ProjectFit.fill
+                    if (fitChanged) { se.gendut.klipp.engine.ProjectFit.fill = fill; controller.requestSave() }
                     if (q == null || w != q.width || h != q.height || kotlin.math.abs(f - controller.snapshot.fps) > 0.001 || sr != q.sampleRate) controller.setSequenceSettings(w, h, f, sr, fill = fill)
-                    // Klipp Lab: the same frame, but the clips asked to fill it (crop) or fit inside it (bars)
-                    else if (fill != null) controller.refitToFrame(fill)
+                    else if (fitChanged) controller.refitToFrame(fill)
                 }
             }
         }
@@ -1506,6 +1507,8 @@ fun RoundIcon(
     icon: ImageVector, desc: String, enabled: Boolean = true, tint: Color = K.OnSurface, modifier: Modifier = Modifier,
     /** The key click on a press; off where the action gives its own (it may end in a refusal instead). */
     haptic: Boolean = true,
+    /** The long-press help's tag (see [HelpTexts]); null = none. */
+    helpTag: String? = null,
     onClick: () -> Unit,
 ) {
     val haptics = rememberHaptics()
@@ -1514,7 +1517,7 @@ fun RoundIcon(
     Box(
         modifier.size(48.dp).pressPop(src, 0.8f).graphicsLayer { this.alpha = alpha }
             .clip(RoundedCornerShape(24.dp))
-            .clickable(enabled = enabled, interactionSource = src, indication = null) {
+            .combinedClickable(enabled = enabled, interactionSource = src, indication = null, onLongClick = longHelp(desc, HelpTexts.of(helpTag))) {
                 if (haptic) haptics.press()
                 onClick()
             },

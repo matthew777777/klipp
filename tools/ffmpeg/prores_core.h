@@ -281,7 +281,7 @@ static int kp_prepare(Kp *k, const char *out_path, int threads, const int *strea
     int ret;
     if (k->vidx < 0) return kp_failf(k, "the file has no picture");
     AVStream *vs = k->ic->streams[k->vidx];
-    /* Klipp Lab: CineForm (CFHD) goes the same way - its YUV 4:2:2 pictures are what kp_convert takes */
+    /* CineForm (CFHD) goes the same way: its YUV 4:2:2 pictures are what kp_convert takes (its RGB kinds are refused there) */
     enum AVCodecID vid = vs->codecpar->codec_id;
     if (vid != AV_CODEC_ID_PRORES && vid != AV_CODEC_ID_CFHD) return kp_failf(k, "the picture is not ProRes or CineForm");
     const AVCodec *dec = avcodec_find_decoder(vid);

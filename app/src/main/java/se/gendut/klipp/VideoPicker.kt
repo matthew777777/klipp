@@ -146,6 +146,11 @@ object VideoLibrary {
 private const val RAW_FOLDER = "\u0000raw"
 /** Klipp Lab: the Pictures chip's key (the phone's photos, any folder). */
 private const val PICS_FOLDER = "\u0000pictures"
+/** Klipp Lab: the Log chip's key - the videos whose camera names a log curve in the file (PickTags17u). */
+private const val LOG_FOLDER = "\u0000log"
+/** Klipp Lab: the cards' tags are read two files at a time (a long list doesn't swamp the storage). */
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+private val TAGS_IO = Dispatchers.IO.limitedParallelism(2)
 
 @Composable
 fun VideoPickerScreen(onImport: (List<Uri>) -> Unit, onFilesApp: () -> Unit, onClose: () -> Unit, status: String? = null) {
@@ -195,6 +200,17 @@ fun VideoPickerScreen(onImport: (List<Uri>) -> Unit, onFilesApp: () -> Unit, onC
         picsAllowed = VideoLibrary.hasPictures(ctx)
         if (folder == PICS_FOLDER) { value = withContext(Dispatchers.IO) { VideoLibrary.pictures(ctx) }; refreshing = false }
     }
+    // Klipp Lab: the Log chip - every video looked at (newest first), the ones found shown as they come
+    var logChecked by remember { mutableIntStateOf(0) }
+    LaunchedEffect(folder == LOG_FOLDER, videos) {
+        val vs = videos
+        if (folder != LOG_FOLDER || vs == null) return@LaunchedEffect
+        logChecked = vs.count { PickTags17u.cached(it.uri) != null }
+        for (v in vs) if (PickTags17u.cached(v.uri) == null) {
+            withContext(TAGS_IO) { PickTags17u.of(ctx, v.uri) }
+            logChecked++
+        }
+    }
     // picked, in the order they were picked
     var picked by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var rawShown by remember { mutableStateOf<List<Uri>>(emptyList()) }
@@ -228,6 +244,7 @@ fun VideoPickerScreen(onImport: (List<Uri>) -> Unit, onFilesApp: () -> Unit, onC
                     item { ToggleChip(all, false, { folder = null }) }
                     item { ToggleChip("RAW", true, {}) }
                     item { ToggleChip(stringResource(R.string.medialibrary_filter_images), false, { folder = PICS_FOLDER }) }
+                    item { ToggleChip("Log", false, { folder = LOG_FOLDER }) }
                 }
                 Spacer(Modifier.height(4.dp))
                 RawPanel17u(picked, sort, reload, onList = { rawShown = it }) { u -> haptics.tick(); picked = if (u in picked) picked - u else picked + u }
@@ -256,7 +273,16 @@ fun VideoPickerScreen(onImport: (List<Uri>) -> Unit, onFilesApp: () -> Unit, onC
                 val folders = (videos ?: list).groupingBy { it.folder }.eachCount().entries.sortedByDescending { it.value }.map { it.key }.filter { it.isNotEmpty() }
                 PickChips17u(all, folder, folders) { folder = it }
                 Spacer(Modifier.height(8.dp))
-                val shown = PickSort17u.videos(if (folder == null || folder == PICS_FOLDER) list else list.filter { it.folder == folder }, sort)
+                val shown = PickSort17u.videos(when (folder) {
+                    null, PICS_FOLDER -> list
+                    // (logChecked: read again as more are looked at)
+                    LOG_FOLDER -> logChecked.let { list.filter { PickTags17u.cached(it.uri)?.log != null } }
+                    else -> list.filter { it.folder == folder }
+                }, sort)
+                if (folder == LOG_FOLDER) Text(
+                    if (logChecked < list.size) "Looking for log video… $logChecked / ${list.size}"
+                    else if (shown.isEmpty()) "No video says it was recorded in log (a clip exported by an app may not say)." else "${shown.size} log videos",
+                    color = K.OnSurfaceVar, fontSize = 12.sp, modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 6.dp).testTag("videoPicker:logStatus"))
                 selectable = shown.map { it.uri }
                 // Klipp Lab: a new sort or folder starts at the top (the grid kept its first card, now elsewhere)
                 val grid = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
@@ -339,6 +365,14 @@ private fun VideoCard(v: VideoLibrary.Video, order: Int, onClick: () -> Unit) {
     ) {
         Box {
             Thumb(v.uri, Modifier.fillMaxWidth().aspectRatio(16f / 9f))
+            // Klipp Lab: the log curve the file names (or INSTA360), 10-BIT, the codec
+            if (!v.still) {
+                val ctx = LocalContext.current
+                val tags by produceState(PickTags17u.cached(v.uri), v.uri) {
+                    if (value == null) value = withContext(TAGS_IO) { PickTags17u.of(ctx, v.uri) }
+                }
+                PickTags17u.Row17u(tags, Modifier.align(Alignment.TopStart))
+            }
             Text(
                 if (v.still) stringResource(R.string.medialibrary_kind_picture) else durText(v.durationMs / 1000.0), color = K.OnSurface, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp).clip(RoundedCornerShape(6.dp)).background(K.Bg.copy(alpha = 0.7f)).padding(horizontal = 6.dp, vertical = 2.dp),
@@ -364,13 +398,14 @@ private fun openAppSettings(c: Context) {
     }
 }
 
-/** Klipp Lab: the picker's chips - All, RAW, Pictures, then the video folders (the most used first). */
+/** Klipp Lab: the picker's chips - All, RAW, Pictures, Log, then the video folders (the most used first). */
 @Composable
 private fun PickChips17u(all: String, folder: String?, folders: List<String>, onPick: (String?) -> Unit) {
     LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         item { ToggleChip(all, folder == null, { onPick(null) }) }
         item { ToggleChip("RAW", false, { onPick(RAW_FOLDER) }, Modifier.testTag("videoPicker:raw")) }
         item { ToggleChip(stringResource(R.string.medialibrary_filter_images), folder == PICS_FOLDER, { onPick(PICS_FOLDER) }, Modifier.testTag("videoPicker:pictures")) }
+        item { ToggleChip("Log", folder == LOG_FOLDER, { onPick(LOG_FOLDER) }, Modifier.testTag("videoPicker:log")) }
         items(folders) { f -> ToggleChip(f, folder == f, { onPick(f) }) }
     }
 }

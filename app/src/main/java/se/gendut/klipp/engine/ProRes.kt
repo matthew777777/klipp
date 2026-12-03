@@ -168,7 +168,8 @@ object ProRes {
         sizes[k] = pfd.statSize
         // (the stream owns the descriptor and closes it once – a FileInputStream on pfd.fileDescriptor would close it twice)
         val r = android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).use { ins -> runCatching { QtBoxes.of(ins.channel) }.getOrNull() }
-        CameraLog.remember(uri, r?.let { CameraLog.detect(it.texts, it.meta) })
+        // Klipp Lab: else an Insta360 trailer at the file's end (I-Log)
+        CameraLog.remember(uri, r?.let { CameraLog.detect(it.texts, it.meta) } ?: tail(context, uri)?.let { CameraLog.insta(it) })
         val pro = r != null && r.video.any { ProResPlan.isProRes(it) }
         known[k] = pro
         // a file replaced at the same address (another size): its old intermediate goes, it is converted anew
@@ -180,6 +181,21 @@ object ProRes {
         }
         return pro
     }
+
+    /** Klipp Lab: the last bytes of a file ([CameraLog.INSTA_TAIL]), null when it can't be read. */
+    private fun tail(context: Context, uri: Uri): ByteArray? = runCatching {
+        context.contentResolver.openFileDescriptor(uri, "r")?.let { pfd ->
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).use { ins ->
+                val ch = ins.channel
+                val size = ch.size()
+                val n = minOf(size, CameraLog.INSTA_TAIL.toLong()).toInt()
+                val buf = java.nio.ByteBuffer.allocate(n)
+                ch.position(size - n)
+                while (buf.hasRemaining() && ch.read(buf) >= 0) Unit
+                buf.array().copyOf(buf.position())
+            }
+        }
+    }.getOrNull()
 
     /**
      * The project's media: ProRes sources without an intermediate are queued (probing what hasn't been – in the

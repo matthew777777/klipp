@@ -256,34 +256,3 @@ object McrawStore17u {
         if (changed) { runCatching { index(c).writeText(o.toString()) }; revision++ }
     }
 }
-
-/**
- * Klipp Lab: a warning when the app's own files (proxies, node cache, renders, freeze frames and reversed clips, MCRAW
- * develops) pass a size the user sets in Settings (20 GB by default; 0 = off). Shown when a project is opened.
- */
-object StorageWarn17u {
-    val LIMITS_GB = listOf(0, 5, 10, 20, 50)
-    private fun p(c: Context) = c.getSharedPreferences("klipp17u_storage", Context.MODE_PRIVATE)
-    fun limitGb(c: Context): Int = p(c).getInt("warnGb", 20)
-    fun setLimitGb(c: Context, gb: Int) { p(c).edit().putInt("warnGb", gb).apply() }
-
-    class Use(val proxies: Long, val nodes: Long, val renders: Long, val other: Long, val mcraw: Long) {
-        val total get() = proxies + nodes + renders + other + mcraw
-    }
-
-    fun use(c: Context): Use {
-        fun dirSize(name: String) = File(c.filesDir, name).walkBottomUp().filter { it.isFile }.sumOf { it.length() }
-        return Use(Proxies.size(c), NodeCache.size(c), RenderCache.bytes(), dirSize("holds") + dirSize("reversed"), McrawStore17u.bytes(c))
-    }
-
-    /** The warning's text when the app uses more than the limit, else null. Blocking (reads the folders). */
-    fun check(c: Context): String? {
-        val lim = limitGb(c)
-        if (lim <= 0) return null
-        val u = use(c)
-        if (u.total < lim * 1_000_000_000L) return null
-        fun gb(b: Long) = "%.1f".format(b / 1e9)
-        return "Klipp Lab is using ${gb(u.total)} GB (proxies ${gb(u.proxies)}, cache ${gb(u.nodes)}, renders ${gb(u.renders)}, " +
-            "MCRAW ${gb(u.mcraw)}, other ${gb(u.other)}) – over your $lim GB. Settings → Storage to clear."
-    }
-}

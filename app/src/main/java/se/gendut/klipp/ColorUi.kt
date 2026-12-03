@@ -159,7 +159,8 @@ fun ToolTabs(tabs: List<ToolTab>, selected: Int, onSelect: (Int) -> Unit, modifi
                 val name by animateColorAsState(if (on) K.Primary else K.OnSurfaceVar, label = "tn")
                 Column(
                     Modifier.weight(1f).clip(RoundedCornerShape(16.dp))
-                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, role = Role.Tab) {
+                        .combinedClickable(interactionSource = remember { MutableInteractionSource() }, indication = null, role = Role.Tab,
+                            onLongClick = longHelp(t.label, HelpTexts.of(t.tag))) {
                             if (!on) haptics.tick(); onSelect(i)
                         }
                         .testTag(t.tag),

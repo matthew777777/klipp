@@ -2,14 +2,20 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <csetjmp>
+#include <csignal>
 #include <cstring>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <thread>
 
 #include "common/Clip.h"
+#include "common/Json.h"
 
 namespace {
 using craw::tools::Clip;
@@ -74,7 +80,7 @@ Matrix cameraToLogGamut(const craw::tools::ClipInfo& info, const Matrix& xyzToGa
 
 constexpr float logLutMin = -.0625f;
 constexpr int logLutScale = 4096;
-constexpr size_t logLutSplit = 33280; // 8.0
+constexpr size_t logLutSplit = 33024; // 8.0 = (8 + 0.0625) * 4096 (was 33280 = 8.0625: a step just above 8.0)
 constexpr size_t logLutSize = logLutSplit + 120 * 64 + 1;
 
 struct LogEncoding {
@@ -113,9 +119,39 @@ public:
         }
     }
 
+    // Each Bayer site's calibrated value (black, range, white balance, exposure, lens shading) once per frame, on
+    // `threads` threads: at() read up to nine neighbours per pixel and worked out each one's shading every time –
+    // about 0.5 s of a 12.5 MP frame's 0.55 s. The values are exactly what sample() gives.
+    void prepare(int threads) {
+        if (rgb_) return;
+        const int w = int(raw_.width), h = int(raw_.height);
+        sites_.resize(size_t(w) * h);
+        std::atomic<int> next{0};
+        auto work = [&] {
+            for (int y; (y = next.fetch_add(1)) < h;) {
+                float* out = sites_.data() + size_t(y) * w;
+                for (int x = 0; x < w; ++x) out[x] = sample(x, y, channel(x, y));
+            }
+        };
+        std::vector<std::jthread> pool;
+        for (int i = 1; i < threads; ++i) pool.emplace_back(work);
+        work();
+    }
+
     Color at(int x, int y) const {
         Color camera{};
-        if (rgb_) {
+        const int w = int(raw_.width), h = int(raw_.height);
+        if (!rgb_ && !sites_.empty() && x > 0 && y > 0 && x < w - 1 && y < h - 1) {
+            // inside the frame: the same averages as the general case below – the 3x3 block's other two colours, from
+            // its horizontal, vertical and diagonal neighbours (on a red or blue site the four sides share a colour)
+            const float* r = sites_.data() + size_t(y) * w + x;
+            const int own = channel(x, y), side = channel(x + 1, y), up = channel(x, y + 1), diag = channel(x + 1, y + 1);
+            camera[own] = r[0];
+            const float horizontal = r[-1] + r[1], vertical = r[-w] + r[w];
+            if (side == up) camera[side] = (horizontal + vertical) * .25f;
+            else { camera[side] = horizontal * .5f; camera[up] = vertical * .5f; }
+            if (diag != own) camera[diag] = (r[-w - 1] + r[-w + 1] + r[w - 1] + r[w + 1]) * .25f;
+        } else if (rgb_) {
             for (int c : rgbPlanes) camera[c] = sample(x * 2 + (c == 1), y * 2 + (c == 2), c);
         } else {
             int count[3]{};
@@ -125,7 +161,7 @@ public:
                 for (int xx = std::max(0, x - 1); xx <= std::min(int(raw_.width) - 1, x + 1); ++xx) {
                     const int c = channel(xx, yy);
                     if (c == own) continue;
-                    camera[c] += sample(xx, yy, c);
+                    camera[c] += sites_.empty() ? sample(xx, yy, c) : sites_[size_t(yy) * w + xx];
                     ++count[c];
                 }
             }
@@ -183,7 +219,83 @@ private:
     std::array<float, 4> inverseRange_{};
     Color whiteBalance_{};
     std::vector<GridPoint> xShading_, yShading_;
+    std::vector<float> sites_;
 };
+
+// How the phone was held, from the accelerometer (IMU_ chunks, type 2, Android device axes) over the take's first
+// second: RawLens writes no orientation, so a take filmed upright came in lying on its side. The angle is Android's
+// OrientationEventListener's (0 = upright portrait), and the picture's clockwise turn the camera's usual one:
+// sensor orientation plus it for the back camera, minus it for the front. Empty when the phone lay flat or the take
+// has no accelerometer.
+std::optional<int> heldRotation(const Clip& c, const craw::json::Value& meta) {
+    const auto& reader = c.reader();
+    const int64_t t0 = c.frameCount() ? reader.frame(0).timestampNs : 0;
+    double sum[2][3]{};
+    int count[2]{};
+    for (const auto& chunk : reader.chunks()) {
+        if (std::memcmp(chunk.fourcc.data(), "IMU_", 4) != 0 || !reader.crcOk(chunk)) continue;
+        const auto payload = reader.payload(chunk);
+        if (payload.size() < 8) continue;
+        const auto* d = reinterpret_cast<const uint8_t*>(payload.data());
+        uint32_t n;
+        std::memcpy(&n, d + 4, 4);
+        if (d[0] != 2 || payload.size() < 8 + size_t{n} * 20) continue;
+        for (uint32_t i = 0; i < n; ++i) {
+            int64_t t;
+            float v[3];
+            std::memcpy(&t, d + 8 + 20 * size_t{i}, 8);
+            std::memcpy(v, d + 16 + 20 * size_t{i}, 12);
+            if (!std::isfinite(v[0]) || !std::isfinite(v[1]) || !std::isfinite(v[2])) continue;
+            const int early = t >= t0 && t - t0 <= 1'000'000'000 ? 0 : 1;
+            for (int k = 0; k < 3; ++k) sum[early][k] += v[k];
+            ++count[early];
+        }
+    }
+    const int pick = count[0] ? 0 : 1;
+    if (!count[pick]) return std::nullopt;
+    const double x = sum[pick][0], y = sum[pick][1], z = sum[pick][2];
+    // flat on its back or face (gravity mostly through the screen): no way to tell
+    if (std::hypot(x, y) < .5 * std::sqrt(x * x + y * y + z * z)) return std::nullopt;
+    // OrientationEventListener: X = -x, Y = -y, angle = 90 - atan2(-Y, X)
+    const int angle = ((int(std::lround(90 - std::atan2(y, -x) * 180 / M_PI)) % 360) + 360) % 360;
+    const int device = (angle + 45) / 90 * 90 % 360;
+    const int sensor = ((int(meta["sensorOrientation"].num(90)) % 360) + 360) % 360;
+    const bool front = meta["lensFacing"].str("back") == "front";
+    return front ? (sensor - device + 360) % 360 : (sensor + device) % 360;
+}
+
+// The file is read through a memory map: if it gets shorter while it is open (cut short, replaced, still being
+// written), touching the lost part raises SIGBUS, which ended the whole app. Every call that reads the file runs on a
+// guarded thread (CRAW_READS below): the signal jumps back to it and becomes an ordinary error ("damaged or
+// incomplete"). Decoder threads never touch the map – a frame's bytes are copied on the guarded thread first
+// (Clip::frameRaw). A SIGBUS on any other thread goes to the handler that was there before.
+thread_local sigjmp_buf* busJump = nullptr;
+struct sigaction previousBus{};
+
+void onBus(int sig, siginfo_t* info, void* context) {
+    if (busJump) siglongjmp(*busJump, 1);
+    if (previousBus.sa_flags & SA_SIGINFO) {
+        if (previousBus.sa_sigaction) { previousBus.sa_sigaction(sig, info, context); return; }
+    } else if (previousBus.sa_handler != SIG_DFL && previousBus.sa_handler != SIG_IGN && previousBus.sa_handler) {
+        previousBus.sa_handler(sig);
+        return;
+    }
+    signal(SIGBUS, SIG_DFL);
+    raise(SIGBUS);
+}
+
+void armBusGuard() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        struct sigaction sa{};
+        sa.sa_sigaction = onBus;
+        sigemptyset(&sa.sa_mask);
+        sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+        sigaction(SIGBUS, &sa, &previousBus);
+    });
+}
+
+struct BusReset { ~BusReset() { busJump = nullptr; } };
 
 void fail(JNIEnv* env, const std::exception& e) {
     if (!env->ExceptionCheck()) {
@@ -196,8 +308,22 @@ Source& source(jlong handle) { return *reinterpret_cast<Source*>(handle); }
 unsigned quantize(float v) { return unsigned(v + .5f); }
 }
 
+// At the top of a JNI call that reads the file (see armBusGuard): a SIGBUS while reading returns [fallback] with an
+// IOException instead of ending the app.
+#define CRAW_READS(fallback)                                                                          \
+    armBusGuard();                                                                                    \
+    sigjmp_buf busBuffer;                                                                             \
+    if (sigsetjmp(busBuffer, 1)) {                                                                    \
+        busJump = nullptr;                                                                            \
+        fail(env, std::runtime_error("craw: the file got shorter while it was read"));                \
+        return fallback;                                                                              \
+    }                                                                                                 \
+    busJump = &busBuffer;                                                                             \
+    BusReset busReset;
+
 extern "C" JNIEXPORT jlong JNICALL
 Java_se_gendut_klipp_engine_CrawImport_open(JNIEnv* env, jobject, jint fd) {
+    CRAW_READS(0)
     try {
         auto input = std::make_unique<Source>(fd);
         if (!input->clip.frameCount()) throw std::runtime_error("CRAW has no video frames");
@@ -215,26 +341,41 @@ Java_se_gendut_klipp_engine_CrawImport_close(JNIEnv*, jobject, jlong handle) {
 
 extern "C" JNIEXPORT jlongArray JNICALL
 Java_se_gendut_klipp_engine_CrawImport_metadata(JNIEnv* env, jobject, jlong handle) {
+    CRAW_READS(nullptr)
+    // (reading frame 0 can throw – a C++ exception leaving a JNI function ends the process)
+    try {
     const auto& c = source(handle).clip;
     const auto [w, h] = c.imageSize();
     const auto& info = c.info();
     const auto& audio = c.audio();
     const double fps = info.fpsNum / info.fpsDen;
-    const jlong fields[] = {w, h, jlong(c.frameCount()), info.orientationDeg,
+    // an orientation the file states wins; otherwise how the phone was held
+    const auto meta = craw::json::parseOrEmpty(c.reader().metaJson());
+    const bool stated = meta["orientation"].isNumber() || meta["video"]["orientation"].isNumber();
+    const int rotation = stated ? info.orientationDeg : heldRotation(c, meta).value_or(info.orientationDeg);
+    const jlong fields[] = {w, h, jlong(c.frameCount()), rotation,
         std::isfinite(fps) && fps >= 1 && fps <= 1000 ? jlong(std::round(fps * 1000)) : 30000,
         audio.channels, audio.sampleRate, jlong(audio.frames), c.reader().frame(0).timestampNs};
     auto result = env->NewLongArray(std::size(fields));
     if (result) env->SetLongArrayRegion(result, 0, std::size(fields), fields);
     return result;
+    } catch (const std::exception& e) {
+        fail(env, e);
+        return nullptr;
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_se_gendut_klipp_engine_CrawImport_configure(JNIEnv* env, jobject, jlong handle,
     jfloatArray xyzToGamut, jfloatArray curve, jint ei) {
+    CRAW_READS()
     try {
         auto& input = source(handle);
         auto encoding = std::make_unique<LogEncoding>();
         Matrix matrix{};
+        if (env->GetArrayLength(xyzToGamut) != 9 || env->GetArrayLength(curve) != jsize(logLutSize)) {
+            throw std::runtime_error("Invalid CRAW log encoding");
+        }
         for (int r = 0; r < 3; ++r) env->GetFloatArrayRegion(xyzToGamut, r * 3, 3, matrix[r].data());
         env->GetFloatArrayRegion(curve, 0, logLutSize, encoding->curve.data());
         if (env->ExceptionCheck()) return;
@@ -255,9 +396,14 @@ extern "C" JNIEXPORT jlong JNICALL
 Java_se_gendut_klipp_engine_CrawImport_decode(JNIEnv* env, jobject, jlong handle, jint frame,
     jint w, jint h, jobject yBuffer, jint yRow, jint yPixel, jobject uBuffer, jint uRow, jint uPixel,
     jobject vBuffer, jint vRow, jint vPixel) {
+    CRAW_READS(0)
     try {
         const auto& c = source(handle).clip;
+        // 4:2:0 writes pixel pairs: an odd size would write one column/row past the planes checked below
+        if (w < 2 || h < 2 || (w & 1) || (h & 1)) throw std::runtime_error("Invalid CRAW output size");
+        if (!source(handle).encoding) throw std::runtime_error("CRAW log encoding not configured");
         const auto raw = c.frameRaw(frame, std::clamp(std::thread::hardware_concurrency(), 1u, 4u));
+
         const unsigned scale = c.isRgb() ? 2 : 1;
         if (raw.width / scale < unsigned(w) || raw.height / scale < unsigned(h) ||
             (raw.cfa == int(craw::Cfa::RGB)) != c.isRgb()) {
@@ -266,7 +412,10 @@ Java_se_gendut_klipp_engine_CrawImport_decode(JNIEnv* env, jobject, jlong handle
         const auto yPlane = plane(env, yBuffer, yRow, yPixel, w, h);
         const auto uPlane = plane(env, uBuffer, uRow, uPixel, w / 2, h / 2);
         const auto vPlane = plane(env, vBuffer, vRow, vPixel, w / 2, h / 2);
-        const Develop develop(raw, source(handle));
+        // every core, rows handed out as they finish (big and little cores take different times)
+        const int workers = int64_t(w) * h < 1'000'000 ? 1 : int(std::clamp(std::thread::hardware_concurrency(), 1u, 8u));
+        Develop develop(raw, source(handle));
+        develop.prepare(workers);
         const int sourceW = raw.width / scale, sourceH = raw.height / scale;
         struct AxisSample { int first, second; float weight; };
         const auto sampling = [](int from, int to) {
@@ -321,24 +470,27 @@ Java_se_gendut_klipp_engine_CrawImport_decode(JNIEnv* env, jobject, jlong handle
                             }
                             const auto [r, g, b] = rgb;
                             const float luma = .2126f * r + .7152f * g + .0722f * b;
-                            yPlane.put(x + dx, y + dy, quantize(64 + 876 * luma));
+                            yPlane.put(x + dx, y + dy, quantize(std::clamp(64 + 876 * luma, 0.f, 1023.f)));
                             cb += b - luma;
                             cr += r - luma;
                         }
                     }
-                    uPlane.put(x / 2, y / 2, quantize(512 + 224 * cb / 1.8556f));
-                    vPlane.put(x / 2, y / 2, quantize(512 + 224 * cr / 1.5748f));
+                    // cb/cr are the 2x2 block's sums: 224 x sum = 896 x average, 896 being 10-bit limited range's chroma scale
+                    uPlane.put(x / 2, y / 2, quantize(std::clamp(512 + 224 * cb / 1.8556f, 0.f, 1023.f)));
+                    vPlane.put(x / 2, y / 2, quantize(std::clamp(512 + 224 * cr / 1.5748f, 0.f, 1023.f)));
                 }
             }
         };
-        const int workers = int64_t(w) * h < 1'000'000 ? 1 :
-            int(std::clamp(std::thread::hardware_concurrency(), 1u, 4u));
         std::vector<std::array<std::vector<Color>, 4>> rowCaches(workers);
         if (resize) for (auto& cache : rowCaches) for (auto& row : cache) row.resize(sourceW);
-        const auto row = [&](int part) { return 2 * ((h / 2) * part / workers); };
+        constexpr int band = 32;  // rows per hand-out (even: 4:2:0 writes row pairs)
+        std::atomic<int> nextBand{0};
+        auto bands = [&](int k) {
+            for (int b; (b = nextBand.fetch_add(1)) * band < h;) writeRows(b * band, std::min(h, (b + 1) * band), rowCaches[k]);
+        };
         std::vector<std::jthread> tasks;
-        for (int part = 1; part < workers; ++part) tasks.emplace_back(writeRows, row(part), row(part + 1), std::ref(rowCaches[part]));
-        writeRows(0, row(1), rowCaches[0]);
+        for (int k = 1; k < workers; ++k) tasks.emplace_back(bands, k);
+        bands(0);
         tasks.clear(); // Join before the encoder receives the image.
         return raw.timestampNs;
     } catch (const std::exception& e) {
@@ -350,6 +502,7 @@ Java_se_gendut_klipp_engine_CrawImport_decode(JNIEnv* env, jobject, jlong handle
 extern "C" JNIEXPORT void JNICALL
 Java_se_gendut_klipp_engine_CrawImport_pcm16(JNIEnv* env, jobject, jlong handle, jlong start,
     jint frames, jobject buffer) {
+    CRAW_READS()
     try {
         const auto& c = source(handle).clip;
         const auto& audio = c.audio();

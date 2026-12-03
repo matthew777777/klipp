@@ -186,7 +186,7 @@ jobs:
         # (on a test/ branch only with [tests] in the commit message: they compile the whole app again for debug, ~3 min,
         # and check OpenDRT and the export plan, rarely touched; xiaomi-17u and the tags always run them)
         if: ${{ startsWith(github.ref, 'refs/tags/') || (!(github.event.inputs.skip_tests == 'true' || contains(github.event.head_commit.message, '[skip tests]')) && (!startsWith(github.ref, 'refs/heads/test/') || contains(github.event.head_commit.message, '[tests]'))) }}
-        run: ./gradlew --build-cache testDebugUnitTest --tests 'se.gendut.klipp.OpenDrtTest' --tests 'se.gendut.klipp.ExportPlanTest'
+        run: ./gradlew --build-cache testDebugUnitTest --tests 'se.gendut.klipp.OpenDrtTest' --tests 'se.gendut.klipp.ExportPlanTest' --tests 'se.gendut.klipp.engine.ILogTest'
       - uses: actions/upload-artifact@v7
         if: ${{ failure() && !github.event.repository.private }}
         with:
@@ -200,10 +200,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cp out/*.apk klipp17u-debug.apk
+          # the page says what is in it: the top section of CHANGELOG-17U.md (the coming release's, or the last one's),
+          # then the footer
+          {
+            echo "CI build of ${GITHUB_SHA::8} (${{ steps.ver.outputs.version }}-debug), not a release. Installs as its own app, **Klipp Lab Debug** (\`x17u.klipp.editor.debug\`), beside Klipp and the Klipp Lab release - its projects are its own."
+            echo
+            awk '/^## /{n++; if(n==2)exit} n==1' CHANGELOG-17U.md | sed '1s/^## /### What is in it: /'
+            echo
+            echo "Full changelog: [CHANGELOG-17U.md](https://github.com/utalpt/klipp/blob/xiaomi-17u/CHANGELOG-17U.md)"
+          } > "$RUNNER_TEMP/debug-notes.md"
           gh release delete debug --cleanup-tag --yes || true
           gh release create debug klipp17u-debug.apk --prerelease --target "$GITHUB_SHA" \
-            --title "Debug build" \
-            --notes "CI build of ${GITHUB_SHA::8} (${{ steps.ver.outputs.version }}-debug), not a release. Installs as its own app, Klipp Lab Debug, beside Klipp and the Klipp Lab release - its projects are its own."
+            --title "Debug build" --notes-file "$RUNNER_TEMP/debug-notes.md"
       # a tag: the release, with the annotated tag's message (else the version's CHANGELOG-17U.md section) and the footer
       - name: Publish release
         if: startsWith(github.ref, 'refs/tags/')

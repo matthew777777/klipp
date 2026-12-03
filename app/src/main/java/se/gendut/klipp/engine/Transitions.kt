@@ -50,12 +50,11 @@ enum class TransitionType(val effect: String, @StringRes val labelRes: Int, val 
         private val RETIRED = mapOf("zoom_blur" to ZOOM, "spin_3d" to WHIP, "slide" to PUSH, "wipe" to PUSH, "iris_round" to CROSS)
         /** The types a fade in/out (against nothing) can have. */
         /**
-         * Klipp Lab: + DIP_BLACK, which a fade (against nothing) never had: as a fade it is the cinema fade (to black as night
-         * falls - the colour goes first, cooling, the darks before the highlights; see [SegFx.fade]). The engine knows only
-         * its own effects, so the cinema fade is stored as "dip_to_black".
+         * And DIP_BLACK, which as a fade (against nothing) is the cinema fade: to black as night falls – the color goes
+         * first, cooling, the darks before the highlights (see [SegFx.geom]). The engine knows only its own effects, so
+         * the cinema fade is stored as "dip_to_black".
          */
         val FADES = listOf(CROSS, DIP_WHITE, DIP_BLACK)
-        val BETWEEN get() = entries.toList()
     }
 }
 
@@ -80,7 +79,7 @@ data class Geom(
     val turn: Float = 0f, val blurY: Float = 0f, val blurTurn: Float = 0f, val leak: Float = 0f,
     /** How far the light leak's clouds have drifted (the transition's progress, 0..1). */
     val drift: Float = 0f,
-    /** Klipp Lab: the cinema fade's look (0..1): colour drained and cooled, the darks going before the highlights. */
+    /** The cinema fade's look (0..1): color drained and cooled, the darks going before the highlights. */
     val film: Float = 0f,
     /**
      * The smear soft (Gaussian) instead of even (a camera's shutter): the same spread,
@@ -101,7 +100,7 @@ data class SegFx(
     val type: TransitionType, val incoming: Boolean, val over: Boolean, val t0: Double, val t1: Double, val cut: Double, val reverse: Boolean,
     /** The motion blur, times the default ([TransitionLooks]). */
     val blur: Float = 1f,
-    /** Klipp Lab: a fade in or out (against nothing), not between two clips: DIP_BLACK is then the cinema fade. */
+    /** A fade in or out (against nothing), not between two clips: DIP_BLACK is then the cinema fade. */
     val fade: Boolean = false,
 ) {
     fun progress(t: Double): Float = if (t1 <= t0) 1f else ((t - t0) / (t1 - t0)).coerceIn(0.0, 1.0).toFloat()
@@ -115,11 +114,10 @@ data class SegFx(
         // through the edit point (dips through a color, zoom): 0 at the edges, 1 at the edit point
         val pc = if (t1 > t0) ((cut - t0) / (t1 - t0)).toFloat().coerceIn(0.001f, 0.999f) else 0.5f
         val k = (if (t < cut) (p / pc) else ((1f - p) / (1f - pc))).coerceIn(0f, 1f)
-        // Klipp Lab: the cinema fade (a fade in or out, never between clips): eased, the colour leaving first
+        // the cinema fade (a fade in or out, never between clips): eased, the color leaving first
         if (fade && type == TransitionType.DIP_BLACK) {
             val q = if (incoming) 1f - p else p
-            val e = q * q * (3f - 2f * q)
-            return Geom(tint = e, film = (q * 1.6f).coerceAtMost(1f))
+            return Geom(tint = q * q * (3f - 2f * q), film = (q * 1.6f).coerceAtMost(1f))
         }
         return when (type) {
             TransitionType.CROSS -> Geom()
@@ -438,7 +436,7 @@ void main() {
   }
   vec3 rgb = mix(c.rgb, vec3(uTintWhite), uTint);
   if (uFilm > 0.0) {
-    // Klipp Lab cinema fade: drained toward a cool grey, then each pixel dimmed by its own level (the darks first)
+    // the cinema fade: drained toward a cool grey, then each pixel dimmed by its own level (the darks first)
     float l = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));
     vec3 f = mix(c.rgb, vec3(l) * vec3(0.90, 0.97, 1.10), 0.85 * uFilm);
     rgb = f * pow(max(1.0 - uTint, 0.0), mix(2.2, 1.0, clamp(l, 0.0, 1.0)));

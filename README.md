@@ -31,35 +31,30 @@ Its focus: **log video, RAW video and HDR** from phone cameras, graded and expor
 | **Dolby Vision export** | The same grade as Dolby Vision 8.4, with metadata from the edited frames. Dolby Vision clips in come out as Dolby Vision again. Only on phones with a Dolby Vision encoder (the 17 Ultra has one). |
 | **EI and white balance per clip** | Applied before all nodes, as in a raw developer; for George Kiarie's 17 Ultra camera mods also where the sensor clips. |
 | **SDR grades in HLG** | Clips graded with a LUT (or with no OpenDRT node) go into an HLG export too, converted from SDR as ITU-R BT.2408 does it (SDR white at 203 nits). Automatic, as in Klipp 0.23. |
-| **Film previews** | Cards with the current frame through each film, print paper, diffusion and strength; the film's input follows the clip's log. Whole film is the last rendering, Effects only keeps OpenDRT for HDR. |
 | **LUT browser** | Previews of the current frame, groups, fast .zip import (the faster .cube reading is in Klipp 0.22 too, #13). |
 
 ### ✂️ Editing and export
 
 - 🐢 **Slow-mo** at the project's rate (120 → 24 / 30), every source frame used once
 - 🧲 **Close gaps** on a track or after a clip (Klipp 0.23 has Close gap too)
-- 🌒 **Fades** of 3 and 5 s (up to 6 s) and a **Cinema** fade: the colour drains and cools, then the darks go first
-- 🎥 **Movement presets:** Zoom in / out, Punch-in, Shake - ordinary keyframes, still editable
-- ⬛ **Matte:** cinema bars (1.85 to 2.76) over the frame, with a reveal that opens or closes them
-- 🖐️ **Drag to reframe** a filling clip on the monitor without black bars at the sides
+- 🎥 **Movement presets** Punch-in and Shake, beside Klipp's Zoom in / out - ordinary keyframes, still editable
+- 🖐️ **Drag to reframe** a filling clip on the monitor: it stops at the frame's edge for good, so no black shows (Klipp's lets go when pushed on)
 - ⏱️ **Standard frame rates** for phone clips (58.6 → 60)
-- 📈 **Bitrates above the encoder's limit** (up to 300 Mbps)
-- 🎞️ **Cinema formats** 1.43 to 2.76 and XPan 2.71, cut from the clips' own picture (an open gate keeps its full height), with Fill / Fit
 - 📤 **Export screen** with progress, time left and speed · clip count on the edit page
-- 📅 **File date:** the first clip's (as shot) or the export time
-- 🔁 **Loop button** under the picture: at the film's end, playback starts again from the start
-- 📥 **Import:** Sort (newest, oldest, name, length, size), Pictures, pull down to refresh, delete files from the phone
-- 🎞️ **CineForm import** (GoPro's CFHD in MOV, YUV 4:2:2) through Klipp's ProRes conversion
-- 🎛️ **Insta360 I-Log** as an input (X6 and Luna; in testing)
+- 📥 **Import:** Pictures, delete files from the phone, tags on the cards (the log curve the file names, 10-BIT, the codec) and a Log chip
+- 🎛️ **Insta360 I-Log** as an input (X6 and Luna): suggested for a clip from the X6 that says it's I-Log; a clip exported from Insta360's app is picked by hand
 
 ### 📱 App
 
 - 💾 **Storage page:** what the app keeps on the phone, with a Clear for each kind
-- ❓ **Long-press help** on sliders, fields and buttons · 🎓 **Grading for beginners** guide
 - 🖥️ **Full screen**, three interface sizes, resizable picture in landscape
 
 <details open>
-<summary><b>🔁 Sent to Klipp and merged</b> (Klipp 0.21.0-beta.2: #4–#10 · Klipp 0.22.0-beta.1: #12, #13 · Klipp 0.23.0-alpha.2: #14, #15)</summary>
+<summary><b>🔁 Sent to Klipp and merged</b> (Klipp 0.21.0-beta.2: #4–#10 · Klipp 0.22.0-beta.1: #12, #13 · Klipp 0.23.0-alpha.2: #14, #15 · Klipp 0.23.0-alpha.7)</summary>
+
+- Taken into Klipp 0.23.0-alpha.7 by Flabbjaxaren, in his own code: CineForm import, the matte and the cinema formats
+  with Fill / Fit, the film cards, the picker's sort, Select all and pull to refresh, Loop, Zoom in / out, the 3 / 5 s and
+  Cinema fades, bitrates above the encoder's range, the export's file date, the storage warning
 
 - MotionCam clips stand as shot - portrait, or the phone turned round (#14)
 - An OpenDRT after a film over the whole picture does nothing (#15)
@@ -101,7 +96,7 @@ fit (2002); ITU-R BT.2100 (HLG) and BT.2408 (SDR in HLG); Insta360's I-Log White
 
 ---
 
-*Everything below is Klipp's own README (as of Klipp 0.23.0-alpha.6). Where Klipp Lab works differently, the part above applies - above all the RAW import: one RAW tab for .rraw, .mcraw, .CRAW and DNG clips instead of Klipp's MotionCam RAW chip and the Files app, with the develop settings (EI, Develop into) in the Color page's RAW row.*
+*Everything below is Klipp's own README (as of Klipp 0.23.0-alpha.7). Where Klipp Lab works differently, the part above applies - above all the RAW import: one RAW tab for .rraw, .mcraw, .CRAW and DNG clips instead of Klipp's MotionCam RAW chip and the Files app, with the develop settings (EI, Develop into) in the Color page's RAW row.*
 
 A multi-track video editor for Android phones, built for touch. A Kotlin/Jetpack Compose app on top of the
 [FilmCraft](https://github.com/storytold/filmcraft) editing engine (Rust, via JNI); playback and export with Media3.
@@ -154,7 +149,7 @@ version and keep your projects. Requires Android 10+ on a 64-bit ARM phone.
   to delete), mixer with automation, effects on clips and tracks (noise reduction and speech enhance worked out ahead
   over the whole clip, EQ, compressor …), ducking under
   speech, loudness measurement, voice-over, text to speech (the phone's voices), built-in sound effect packs.
-- 📷 **RAW and pro formats:** ProRes import, MotionCam RAW (`.mcraw`) and Cinematic RAW Studio (`.CRAW`) developed on
+- 📷 **RAW and pro formats:** ProRes and CineForm import, MotionCam RAW (`.mcraw`) and Cinematic RAW Studio (`.CRAW`) developed on
   the phone into an editable log copy (see Known limitations).
 - 📱 **Fits the screen:** the picture follows the project's shape (16:9, 9:16, 4:3 …) and its height is kept per
   shape; in landscape the divider between the picture and the timeline can be dragged (double tap = back). Interface
@@ -331,7 +326,7 @@ Parts from other projects:
   Klipp's own (`tools/spectra`, after Jakob & Hanika 2019).
 - **OpenDRT** (Jed Smith, https://github.com/jedypod/open-display-transform) – GPL-3.0, in `engine/OpenDrt.kt`.
 - **FilmCraft** (the editing engine, Rust), **Media3** (Apache-2.0), **whisper.cpp** (MIT), **FFmpeg** (LGPL-2.1+,
-  only its ProRes decoder and MOV reading/writing, for the ProRes import).
+  only its ProRes and CineForm decoders and MOV reading/writing, for the ProRes import).
 - **DeepFilterNet** (noise reduction and speech enhance), **MediaPipe** and **YuNet** (face following), **Beat This!**
   (beat markers), **ONNX Runtime** (word edges, beat markers), **Silero VAD**, the **Cinematic RAW Studio** and
   **MotionCam** decoders – licenses in `THIRD_PARTY.md`.

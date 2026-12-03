@@ -86,6 +86,8 @@ import kotlin.math.roundToInt
 @Composable
 fun NodeLutEditor(n: GradeNode, onLive: (GradeNode) -> Unit, onCommit: (GradeNode) -> Unit, onImport: (((String) -> Unit) -> Unit)?, preview: LutPreview? = null, filmBefore: Boolean = false,
                   logHint: se.gendut.klipp.engine.OpenDrt.Input? = null,
+                  /** Klipp Lab: the curve the clip is set to (its EI input, else its RAW develop's output): a new OpenDRT starts from it. */
+                  clipInput: String? = null,
                   /** The node's OpenDRT does nothing: a whole film renders the picture before it (ClipGrade.afterFilm). */
                   drtIgnored: Boolean = false) {
     // the LUT is read (and OpenDRT baked, 33³ points) on a background thread before the node is committed – never on the main thread
@@ -120,7 +122,7 @@ fun NodeLutEditor(n: GradeNode, onLive: (GradeNode) -> Unit, onCommit: (GradeNod
                 // with OpenDRT the LUT is baked together with the transform – it is rebuilt when the finger lifts
                 onLive = { if (n.drt == null) onLive(n.copy(lutMix = it)) }) { onCommit(n.copy(lutMix = it)) }
         }
-        DrtEditor(n, onCommit, filmBefore, logHint, drtIgnored)
+        DrtEditor(n, onCommit, filmBefore, logHint, drtIgnored, clipInput)
     }
 }
 
@@ -129,7 +131,7 @@ fun NodeLutEditor(n: GradeNode, onLive: (GradeNode) -> Unit, onCommit: (GradeNod
  * color rendering. Applied after the node's adjustments and LUT – put it in the last node for an "output transform".
  */
 @Composable
-private fun DrtEditor(n: GradeNode, onCommit: (GradeNode) -> Unit, filmBefore: Boolean = false, logHint: se.gendut.klipp.engine.OpenDrt.Input? = null, ignored: Boolean = false) {
+private fun DrtEditor(n: GradeNode, onCommit: (GradeNode) -> Unit, filmBefore: Boolean = false, logHint: se.gendut.klipp.engine.OpenDrt.Input? = null, ignored: Boolean = false, clipInput: String? = null) {
     val d = n.drt
     SectionTitle(stringResource(R.string.colortools_drt_title))
     // Klipp Lab: an earlier node has a film - this OpenDRT is left out (see ClipGrade.afterFilm)
@@ -149,7 +151,8 @@ private fun DrtEditor(n: GradeNode, onCommit: (GradeNode) -> Unit, filmBefore: B
     Row(Modifier.padding(horizontal = 14.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         ToggleChip(stringResource(R.string.colortools_off), d == null, { onCommit(n.copy(drt = null)) }, Modifier.testTag("drt:off"))
         // (turned on: from the log curve the camera says it recorded in, when it says one – CameraLog)
-        ToggleChip(stringResource(R.string.colortools_on), d != null, { if (d == null) onCommit(n.copy(drt = SimpleGrade.drtFor(logHint?.key))) }, Modifier.testTag("drt:on"))
+        // Klipp Lab: the curve set for the clip (its EI input) comes first – it was picked by hand
+        ToggleChip(stringResource(R.string.colortools_on), d != null, { if (d == null) onCommit(n.copy(drt = SimpleGrade.drtFor(clipInput ?: logHint?.key))) }, Modifier.testTag("drt:on"))
     }
     LogSuggestion(logHint, d?.input) { k -> d?.let { onCommit(n.copy(drt = it.copy(input = k))) } }
     if (d == null) return
@@ -203,8 +206,8 @@ fun FilmEditor(n: GradeNode, onCommit: (GradeNode) -> Unit, onLive: ((GradeNode)
     val bake = FilmBake.scope
     val pending = FilmBake.pending
     var baking by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
-    // Klipp Lab: a held card – its film is made ready (setup and baked LUT) off the GL thread first, then shown; the
-    // player making it itself while drawing took longer than the hold, and the release put the grade back before
+    // a held card: its film is made ready (setup and baked table) off the GL thread first, then shown – the player
+    // making it itself while drawing took longer than the hold
     val holdScope = androidx.compose.runtime.rememberCoroutineScope()
     val holdJob = androidx.compose.runtime.remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
     var warming by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
@@ -256,8 +259,6 @@ fun FilmEditor(n: GradeNode, onCommit: (GradeNode) -> Unit, onLive: ((GradeNode)
             if (f.effectsOnly) hint(stringResource(R.string.colortools_film_mode_effects_hint))
             // ---- the basics, always shown: what is simulated, what comes in, what goes out
             val fx = f.effectsOnly
-            // Klipp Lab: the films as cards with the current frame through each (as the LUT browser), grouped negative /
-            // slide / cine; hold one to see it on the big picture
             fun withFilm(info: se.gendut.klipp.engine.Spektra.StockInfo) =
                 // changing film: the film's own paper (slide film: no printing)
                 f.copy(film = info.id, print = if (info.type == "positive") null else (info.targetPrint ?: f.print ?: "kodak_portra_endura"))
@@ -266,19 +267,18 @@ fun FilmEditor(n: GradeNode, onCommit: (GradeNode) -> Unit, onLive: ((GradeNode)
                 if (nf == null) { warming = false; if (onHold != null) onHold(null) else onLive?.invoke(n); return }
                 warming = true
                 holdJob[0] = holdScope.launch {
-                    val t0 = System.nanoTime()
                     withContext(Dispatchers.Default) {
                         runCatching { se.gendut.klipp.engine.FilmFx.setup(nf); se.gendut.klipp.engine.Spektra.composite(null, 0f, nf) }
                     }
                     warming = false
-                    runCatching { java.io.File(ctx.getExternalFilesDir(null), "film_previews.txt").appendText("${java.time.LocalTime.now().withNano(0)} hold ${nf.film}/${nf.print}/${nf.diffusion}: ready in ${(System.nanoTime() - t0) / 1_000_000} ms\n") }
                     if (onHold != null) onHold(n.copy(film = nf)) else live(nf)
                 }
             }
+            // the films as cards with the frame through each (as the LUT browser), grouped negative / slide / cine; hold
+            // one to see it on the big picture
             SubLabel(stringResource(if (fx) R.string.colortools_film_effects_from else R.string.colortools_film))
-            val groups = idx.films.groupBy { kind(it) }
-            val filmCards = groups.flatMap { (g, l) -> l.mapIndexed { i, s -> FilmCardItem(s.id, s.name, null, withFilm(s), if (i == 0) g else null) } }
-            FilmBrowser17u(filmCards, f.film, preview, { c -> set(c.film) }, ::hold, "film:stock")
+            val filmCards = idx.films.groupBy { kind(it) }.flatMap { (g, l) -> l.mapIndexed { i, s -> FilmCardItem(s.id, s.name, null, withFilm(s), if (i == 0) g else null) } }
+            FilmBrowser(filmCards, f.film, preview, { c -> set(c.film) }, ::hold, "film:stock")
             val positive = idx.films.firstOrNull { it.id == f.film }?.type == "positive"
             if (fx) {
                 // effects only: no paper, exposure or display – the stock only decides the grain and the halation
@@ -290,12 +290,12 @@ fun FilmEditor(n: GradeNode, onCommit: (GradeNode) -> Unit, onLive: ((GradeNode)
                 val cinePrint = stringResource(R.string.colortools_print_cine)
                 val photoPaper = stringResource(R.string.colortools_print_photo_paper)
                 val filmsOwn = stringResource(R.string.colortools_print_films_own)
-                // Klipp Lab: the papers as cards too, each over the film chosen
+                // the papers as cards too, each over the film chosen
                 SubLabel(stringResource(R.string.colortools_print_paper))
                 val paperCards = se.gendut.klipp.engine.Spektra.printsFor(f.film).map {
                     FilmCardItem(it.id, it.name, listOfNotNull(if (it.support == "film") cinePrint else photoPaper, if (it.id == target) filmsOwn else null).joinToString(" · "), f.copy(print = it.id), null)
                 }
-                FilmBrowser17u(paperCards, f.print ?: target ?: "kodak_portra_endura", preview, { c -> set(c.film) }, ::hold, "film:print")
+                FilmBrowser(paperCards, f.print ?: target ?: "kodak_portra_endura", preview, { c -> set(c.film) }, ::hold, "film:print")
             }
             se.gendut.klipp.DropField(stringResource(R.string.colortools_input_colorspace), se.gendut.klipp.engine.OpenDrt.Input.entries.map { se.gendut.klipp.Opt(it.key, it.label, key = it.key) }, f.input, "film:input") { set(f.copy(input = it)) }
             // Klipp Lab: the film reads the picture as this – a log clip read as Rec.709 comes out flat and pale
@@ -310,27 +310,25 @@ fun FilmEditor(n: GradeNode, onCommit: (GradeNode) -> Unit, onLive: ((GradeNode)
             // ---- the rest in the order of the chain, folded: camera → negative → print → scan
             FilmSection("camera", stringResource(R.string.colortools_camera),
                 changed = f.format != d.format || f.lensBlur != d.lensBlur || f.diffusion != d.diffusion || f.diffusionStrength != d.diffusionStrength) {
-                // Klipp Lab: the formats as cards too – the brightest part of the frame, where the halation's width shows
+                // the formats as cards too – the brightest part of the frame, where the halation's width shows
                 SubLabel(stringResource(R.string.colortools_film_format))
                 val nearestFormat = FILM_FORMATS.minByOrNull { kotlin.math.abs(it.first - f.format) }!!.first
                 val formatCards = FILM_FORMATS.map { (mm, name) ->
                     FilmCardItem("f$mm", name, stringResource(R.string.colortools_film_format_width, if (mm % 1f == 0f) "%.0f".format(mm) else "%.1f".format(mm)), f.copy(format = mm), null)
                 }
-                FilmBrowser17u(formatCards, "f$nearestFormat", detail ?: preview, { c -> set(c.film) }, ::hold, "film:format")
+                FilmBrowser(formatCards, "f$nearestFormat", detail ?: preview, { c -> set(c.film) }, ::hold, "film:format")
                 hint(stringResource(R.string.colortools_film_format_hint))
                 PropSlider(stringResource(R.string.colortools_lens_blur), f.lensBlur, 0f, 60f, 0f, { "%.0f µm".format(it) }, "filmLens", lane = false, onLive = { live(f.copy(lensBlur = it.roundToInt().toFloat())) }) { set(f.copy(lensBlur = it.roundToInt().toFloat())) }
-                // Klipp Lab: the filters as cards too – the brightest part of the frame, where they show
+                // the filters as cards too – the brightest part of the frame, where they show
                 SubLabel(stringResource(R.string.colortools_diffusion_camera))
-                val noneFilter = stringResource(R.string.colortools_none_filter)
-                val diffCards = listOf(FilmCardItem("none", noneFilter, null, f.copy(diffusion = null), null)) +
+                val diffCards = listOf(FilmCardItem("none", stringResource(R.string.colortools_none_filter), null, f.copy(diffusion = null), null)) +
                     se.gendut.klipp.engine.FilmFx.FAMILIES.map { FilmCardItem(it.key, it.label, null, f.copy(diffusion = it.key), null) }
-                FilmBrowser17u(diffCards, f.diffusion ?: "none", detail ?: preview, { c -> set(c.film) }, ::hold, "film:diffusion")
+                FilmBrowser(diffCards, f.diffusion ?: "none", detail ?: preview, { c -> set(c.film) }, ::hold, "film:diffusion")
                 if (f.diffusion != null) {
                     SubLabel(stringResource(R.string.colortools_filter_strength))
                     val strengths = se.gendut.klipp.engine.FilmFx.STRENGTHS
                     val nearest = strengths.minByOrNull { kotlin.math.abs(it - f.diffusionStrength) }!!
-                    val strengthCards = strengths.map { v -> FilmCardItem("s$v", strengthLabel(v), null, f.copy(diffusionStrength = v), null) }
-                    FilmBrowser17u(strengthCards, "s$nearest", detail ?: preview, { c -> set(c.film) }, ::hold, "film:diffStrength")
+                    FilmBrowser(strengths.map { v -> FilmCardItem("s$v", strengthLabel(v), null, f.copy(diffusionStrength = v), null) }, "s$nearest", detail ?: preview, { c -> set(c.film) }, ::hold, "film:diffStrength")
                 }
             }
 

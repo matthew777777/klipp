@@ -153,14 +153,14 @@ fun Storage17uRows(ctx: Context) {
         dismissButton = { FlatTextButton(onClick = { ask = false }) { Text("Cancel") } },
         containerColor = K.SurfaceHigh,
     )
-    var lim by remember { mutableStateOf(se.gendut.klipp.engine.StorageWarn17u.limitGb(ctx)) }
+    var lim by remember { mutableStateOf(se.gendut.klipp.engine.StorageUse.limitGb(ctx)) }
     Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
         Text("Warn when Klipp Lab uses more than", color = K.OnSurface, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
         Text("Checked when a project is opened (proxies, cache, renders, RAW develops, freeze frames).", color = K.OnSurfaceVar, fontSize = 12.sp)
         androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 6.dp)) {
-            items(se.gendut.klipp.engine.StorageWarn17u.LIMITS_GB.size) { i ->
-                val v = se.gendut.klipp.engine.StorageWarn17u.LIMITS_GB[i]
-                ToggleChip(if (v == 0) "Off" else "$v GB", lim == v, { lim = v; se.gendut.klipp.engine.StorageWarn17u.setLimitGb(ctx, v) }, Modifier.testTag("set:warnGb$v"))
+            items(se.gendut.klipp.engine.StorageUse.LIMITS_GB.size) { i ->
+                val v = se.gendut.klipp.engine.StorageUse.LIMITS_GB[i]
+                ToggleChip(if (v == 0) "Off" else "$v GB", lim == v, { lim = v; se.gendut.klipp.engine.StorageUse.setLimitGb(ctx, v) }, Modifier.testTag("set:warnGb$v"))
             }
         }
     }

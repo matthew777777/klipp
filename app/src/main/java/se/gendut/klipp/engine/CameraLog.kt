@@ -63,5 +63,42 @@ object CameraLog {
         return null
     }
 
+    /** Klipp Lab: how much of a file's end [insta] needs (Insta360's trailer is a couple of kilobytes). */
+    const val INSTA_TAIL = 64 * 1024
+
+    private val INSTA_END = "8db42d694ccc418790edff439fe026bf".toByteArray()
+    private val INSTA_MODEL = "Insta360 ".toByteArray()
+    // (the colour profile: protobuf field 22, length 5, "I_Log" – "standard" for the normal profile)
+    private val INSTA_ILOG = byteArrayOf(0xb2.toByte(), 0x01, 0x05) + "I_Log".toByteArray()
+
+    /**
+     * Klipp Lab: the log curve an Insta360 camera (X6 seen) names in the trailer it writes at a file's end ([tail]: the
+     * last bytes, see [INSTA_TAIL]) – the trailer's end mark, the camera's model and right after it the colour profile,
+     * "I_Log" for Insta360 I-Log. The colour tags say BT.709 either way. A clip exported by Insta360's app (a reframed
+     * 360) has no trailer – nothing is suggested for it.
+     */
+    /** Klipp Lab: [tail] ends with an Insta360 trailer - the camera's own file, which names its colour profile. */
+    fun instaTrailer(tail: ByteArray): Boolean =
+        tail.size >= INSTA_END.size && tail.copyOfRange(tail.size - INSTA_END.size, tail.size).contentEquals(INSTA_END)
+
+    fun insta(tail: ByteArray): OpenDrt.Input? {
+        val n = tail.size
+        if (n < INSTA_END.size || !tail.copyOfRange(n - INSTA_END.size, n).contentEquals(INSTA_END)) return null
+        val model = find(tail, INSTA_MODEL, 0, n)
+        if (model < 0) return null
+        return if (find(tail, INSTA_ILOG, model, minOf(n, model + 512)) >= 0) OpenDrt.Input.ILOG else null
+    }
+
+    private fun find(a: ByteArray, b: ByteArray, from: Int, to: Int): Int {
+        var i = from
+        while (i + b.size <= to) {
+            var k = 0
+            while (k < b.size && a[i + k] == b[k]) k++
+            if (k == b.size) return i
+            i++
+        }
+        return -1
+    }
+
     internal fun clearForTest() = byUri.clear()
 }

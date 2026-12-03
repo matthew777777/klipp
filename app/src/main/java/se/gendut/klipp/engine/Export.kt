@@ -46,13 +46,13 @@ data class ExportSettings(
     val hlg: Boolean = false,
     val dolby: Boolean = false,
     /**
-     * Klipp Lab: the bitrate goes to the encoder as chosen, above the range it lists (the 17 Ultra's Dolby Vision encoder
-     * lists 160 Mbit/s and takes 200-240) – see KlippEncoderLimits.
+     * The bitrate goes to the encoder as chosen, above the range the encoder lists (set by the export when the chosen
+     * bitrate is above it; not saved). An encoder that refuses fails at the start and the export runs again capped.
      */
-    val uncapped: Boolean = true,
+    val uncapped: Boolean = false,
     /**
-     * Klipp Lab: the file's date (the one galleries sort by) is the export's - it comes first in the gallery. Off: the
-     * first clip's recording date, as Media3 copies it (the export sits beside the original footage).
+     * The file's date (the one galleries sort by): false = the first clip's recording date, so the export sits beside
+     * that footage; true = the export's own, so it comes first.
      */
     val exportDate: Boolean = false,
     /**
@@ -63,7 +63,7 @@ data class ExportSettings(
 ) {
     fun toJson(): JSONObject = JSONObject().put("h", height).put("fps", fps).put("codec", codec).put("mbps", bitrateMbps.toDouble())
         .put("cbr", cbr).put("key", keyframeSec.toDouble()).put("high", highProfile).put("hdr", hdr)
-        .put("audio", audio).put("akbps", audioKbps).put("sr", sampleRate).put("mono", mono).put("bits", bitDepth).put("hlg", hlg).put("dv", dolby).put("uncap", uncapped).put("now", exportDate).put("sdrHlg", sdrHlg)
+        .put("audio", audio).put("akbps", audioKbps).put("sr", sampleRate).put("mono", mono).put("bits", bitDepth).put("hlg", hlg).put("dv", dolby).put("now", exportDate).put("sdrHlg", sdrHlg)
 
     /** Output frame size for a [w]×[h] project (even dimensions, as encoders require). */
     fun outputSize(w: Int, h: Int): Pair<Int, Int> {
@@ -109,9 +109,8 @@ data class ExportSettings(
                 o.optInt("bits", 0).let { if (it == 8 || it == 10) it else 0 },
                 o.optBoolean("hlg", false),
                 o.optBoolean("dv", false),
-                o.optBoolean("uncap", true),
-                o.optBoolean("now", false),
-                o.optBoolean("sdrHlg", false),
+                exportDate = o.optBoolean("now", false),
+                sdrHlg = o.optBoolean("sdrHlg", false),
             )
         }
 
@@ -176,10 +175,7 @@ object EncoderCaps {
         EncoderUtil.getSupportedEncoders(mime).any { EncoderUtil.isSizeSupported(it, mime, w, h) }
     }.getOrDefault(false)
 
-    /**
-     * Klipp Lab: the highest bitrate (Mbit/s) the phone's first encoder for [mime] takes – Media3 clamps the bitrate to
-     * it (the 17 Ultra's Dolby Vision encoder: 160), so the export dialog shows what is really asked for. null = unknown.
-     */
+    /** The highest bitrate (Mbit/s) the phone's first encoder for [mime] lists – Media3 caps the bitrate there. null = unknown. */
     fun maxMbps(mime: String): Double? = runCatching {
         EncoderUtil.getSupportedEncoders(mime).firstOrNull()?.let { EncoderUtil.getSupportedBitrateRange(it, mime).upper / 1e6 }
     }.getOrNull()

@@ -448,4 +448,30 @@
         <item quantity="one">Delete %1$d project?</item>
         <item quantity="other">Delete %1$d projects?</item>
     </plurals>
+    <string name="exportui_file_date">Date</string>
+    <string name="exportui_date_first_clip">First clip</string>
+    <string name="exportui_date_export">Export time</string>
+    <string name="settings_storage_warn">Warn when Klipp uses more than</string>
+    <string name="settings_storage_warn_hint">Checked when a project is opened</string>
+    <string name="storage_warning">Klipp is using %1$.1f GB, over your %2$d GB (proxies %3$.1f · cache %4$.1f · renders %5$.1f · other %6$.1f GB). Settings → Playback to clear.</string>
+    <string name="videopicker_sort_newest">Newest</string>
+    <string name="videopicker_sort_oldest">Oldest</string>
+    <string name="videopicker_sort_name">Name</string>
+    <string name="videopicker_sort_longest">Longest</string>
+    <string name="videopicker_sort_largest">Largest</string>
+    <string name="videopicker_select_all">Select all</string>
+    <string name="matte_title">Matte (cinema bars)</string>
+    <string name="matte_hint">Black bars over the whole picture; the frame keeps its size, titles and captions stay on top</string>
+    <string name="matte_reveal">Reveal</string>
+    <string name="matte_reveal_none">None</string>
+    <string name="matte_reveal_open">Open at the playhead</string>
+    <string name="matte_reveal_close">Close at the playhead</string>
+    <string name="matte_seconds">%1$d s</string>
+    <string name="matte_reveal_when">From %1$s, over %2$d s</string>
+    <string name="projectsscreen_cinema_format">Cinema %1$s · %2$s</string>
+    <string name="projectsscreen_cinema_from">Cinema formats cut from the clips\' %1$d×%2$d</string>
+    <string name="projectsscreen_clips_fill">Fill the frame (crop)</string>
+    <string name="projectsscreen_clips_fit">Fit inside (bars)</string>
+    <string name="projectsscreen_clips_title">Clips in the frame</string>
+    <string name="projectsscreen_clips_hint">For every clip, also the ones you add later. A clip you scale by hand keeps its own size.</string>
 </resources>
