@@ -49,7 +49,7 @@ Its focus: **log video, RAW video and HDR** from phone cameras, graded and expor
 - 💾 **Storage page:** what the app keeps on the phone, with a Clear for each kind
 - 🖥️ **Full screen**, three interface sizes, resizable picture in landscape
 
-<details>
+<details open>
 <summary><b>🎛️ Insta360 I-Log: how to</b> (tested with an X6)</summary>
 
 - Record in I-Log on the camera. Its files are 10-bit HEVC; their colour tags say BT.709 either way.
