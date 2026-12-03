@@ -49,6 +49,21 @@ Its focus: **log video, RAW video and HDR** from phone cameras, graded and expor
 - 💾 **Storage page:** what the app keeps on the phone, with a Clear for each kind
 - 🖥️ **Full screen**, three interface sizes, resizable picture in landscape
 
+<details>
+<summary><b>🎛️ Insta360 I-Log: how to</b> (tested with an X6)</summary>
+
+- Record in I-Log on the camera. Its files are 10-bit HEVC; their colour tags say BT.709 either way.
+- **InstaFrame clips** (the camera's own .mp4, copied off the camera or downloaded with Insta360's app): import them as
+  they are. Klipp Lab reads the colour profile the X6 writes at the end of the file - the card shows I-LOG, Color says
+  the camera recorded the clip in Insta360 I-Log, and the clip's EI curve and a new OpenDRT start from it.
+- **360 clips** (.insv, two fisheye lenses): Klipp Lab doesn't stitch them. Reframe the clip in Insta360's app and
+  export it as **Flat video** with no filter or colour adjustment (tested: 4K, 50 fps, bitrate 150) - the export keeps
+  the I-Log picture in 10-bit and lands in DCIM/Camera. It no longer says it's I-Log (its card shows INSTA360): set
+  **Insta360 I-Log** on the clip's EI chip (Log curve), then add an OpenDRT - it starts from it.
+- Then grade from the OpenDRT node as with any log clip. Its contrast is softer than Insta360's own I-Log LUT.
+
+</details>
+
 <details open>
 <summary><b>🔁 Sent to Klipp and merged</b> (Klipp 0.21.0-beta.2: #4–#10 · Klipp 0.22.0-beta.1: #12, #13 · Klipp 0.23.0-alpha.2: #14, #15 · Klipp 0.23.0-alpha.7)</summary>
 
