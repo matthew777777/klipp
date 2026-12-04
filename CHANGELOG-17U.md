@@ -24,14 +24,14 @@ speed, and alpha.10's code review fixes). Everything below was tested on a Xiaom
 - Rawr .rraw: the lens shading map newer Rawr 17U builds write into the file is applied in the develop - the corners
   now match the same take's DNG (corner / centre 85 / 79 % against the DNG's 87 / 80 %). Files without a map develop
   as before.
-- Apple Log 2 as an input (the Apple Log curve on Apple Wide Gamut). Found by Apple's own tag
-  (com.apple.proapps.customgamma), which MotionCam's Apple Log 2 export writes too: an APPLE LOG 2 tag on the import
-  card, and the EI curve and a new OpenDRT start from it. Tested with a MotionCam export, not yet with an iPhone clip.
-- MotionCam log exports: MotionCam names the curve and gamut only in the file's name (the colour tags say BT.2020
-  for all). Klipp Lab reads it on files MotionCam made - V-Log / V-Gamut, LogC3 / ARRI Wide Gamut 3, DaVinci
-  Intermediate / DaVinci Wide Gamut, ACEScct / ACES AP1, S-Log3 / S-Gamut3.Cine and Apple Log 2: a tag on the import
-  card (V-LOG, LOGC3, DAVINCI, ACESCCT…), and the EI curve and a new OpenDRT start from it. Export each curve with its
-  own gamut: other mixes, and Canon Log 3, Samsung Log, Cineon and F-Log, have no input in Klipp.
+- MotionCam log exports, found automatically: MotionCam names the curve and gamut only in the file's name (the
+  colour tags say BT.2020 for all), and Klipp Lab reads it on files MotionCam made - V-Log / V-Gamut, LogC3 / ARRI
+  Wide Gamut 3, DaVinci Intermediate / DaVinci Wide Gamut, ACEScct / ACES AP1 and S-Log3 / S-Gamut3.Cine (inputs
+  Klipp already had, until now picked by hand), and Apple Log 2 - new: the Apple Log curve on Apple Wide Gamut, found
+  by Apple's own tag (com.apple.proapps.customgamma), which MotionCam's export writes too; not yet tested with an
+  iPhone clip. A tag on the import card (V-LOG, LOGC3, DAVINCI, ACESCCT, APPLE LOG 2…), and the EI curve and a new
+  OpenDRT start from it. Export each curve with its own gamut: other mixes, and Canon Log 3, Samsung Log, Cineon and
+  F-Log, have no input in Klipp.
 
 ## 0.23.0-alpha.7-17u.3
 
