@@ -945,7 +945,7 @@ object RenderCache {
                 // Klipp Lab: RAW clips still being developed (a pasted EI, quick develops' full ones): the render waits and
                 // renders the developed files - "Render" finishes everything (a chunk rendered from the old develop was
                 // rendered again after the switch)
-                while (McrawStore17u.busy) {
+                while (McrawStore.busy) {
                     waitingForDevelop = true
                     if (generation != gen || c.hash !in wanted) { waitingForDevelop = false; return Result.success(n) }
                     kotlinx.coroutines.delay(500)

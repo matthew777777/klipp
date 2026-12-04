@@ -21,7 +21,7 @@ import java.util.concurrent.TimeUnit
  * the picture. [stats] says what the phone keeps up with: frames shown and dropped per second, decode and draw times.
  */
 class McrawPlayer17u(private val ctx: Context, private val src: Uri) {
-    private val lib = RawLib.of(ctx, src)
+    private val lib: RawLib = RawLib.of(ctx, src) ?: McrawLib
     // ---- set by the screen, read by the player's thread
     @Volatile var playing = false
     @Volatile var ei = 800

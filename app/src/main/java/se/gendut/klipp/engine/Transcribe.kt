@@ -44,14 +44,26 @@ object Whisper {
     @JvmStatic external fun nativeInit(modelPath: String, dtwHeads: String?): Long
     @JvmStatic external fun nativeFree(handle: Long)
     @JvmStatic external fun nativeAbort(handle: Long)
-    @JvmStatic external fun nativeTranscribe(handle: Long, pcm: FloatArray, language: String, threads: Int, maxLen: Int, prompt: String?, vadModel: String?, dtwStartMs: Int, dtwEndMs: Int, listener: Listener?): ByteArray?
+    @JvmStatic external fun nativeTranscribe(
+        handle: Long, pcm: FloatArray, language: String, threads: Int, maxLen: Int, prompt: String?, vadModel: String?,
+        dtwStartMs: Int, dtwEndMs: Int, dtwStartCharMs: Int, dtwEndCharMs: Int, dtwRaw: Boolean, listener: Listener?,
+    ): ByteArray?
+
+    /**
+     * Measuring a model's word-edge offsets (the developer bridge's speech_raw): word transcripts come out with each
+     * word's raw DTW times and token lengths instead of its edges (see words_by_dtw in whisper_jni.cpp) – never a
+     * transcript to use. Off unless turned on for a measurement; not kept between runs of the app.
+     */
+    @Volatile @JvmStatic var rawDtw = false
 }
 
 /**
  * Word times by DTW for a model: its alignment heads ("base", "small", "medium") and how far a word starts before
- * the DTW time of its first token / ends after that of its last (ms) – see words_by_dtw in whisper_jni.cpp.
+ * the DTW time of its first token / ends after that of its last: [startMs] and [endMs], and [startCharMs] and
+ * [endCharMs] more for each character of that token (a token's DTW time lies inside its own sound: further from its
+ * start the longer it is) – see words_by_dtw in whisper_jni.cpp.
  */
-data class SpeechDtw(val heads: String, val startMs: Int, val endMs: Int)
+data class SpeechDtw(val heads: String, val startMs: Int, val endMs: Int, val startCharMs: Int = 0, val endCharMs: Int = 0)
 
 /**
  * The speech models: KBLab's KB-Whisper (National Library of Sweden, trained on Swedish – clearly best for Swedish) and
@@ -60,19 +72,25 @@ data class SpeechDtw(val heads: String, val startMs: Int, val endMs: Int)
  * [url] is pinned to a repository revision (Hugging Face /resolve/<commit>/), [sha256] is the file's hash there: a
  * download is kept only if it matches (models already on a phone are kept as they are – they were checked by size).
  * Licenses: KB-Whisper Apache-2.0, Whisper (OpenAI, ggml conversion) MIT – THIRD_PARTY.md.
- * [dtw]: word times for transcripts by DTW. Measured for KB-Whisper on Swedish speech with known word edges (word
- * edges a median ~40 ms off instead of ~180 ms; checked on a second, separate recording); the other models keep
- * whisper's own times until measured.
+ * [dtw]: word times for transcripts by DTW, with each model's offsets measured on speech with known word edges and
+ * checked on separate recordings: KB-Whisper on Swedish (word edges a median ~40 ms off instead of ~180 ms); the
+ * English-only models on English in several voices (whisper's own times were 150–700 ms off in the median and put the
+ * last word before a pause a second or more late, so a text edit cut beside the word); the multilingual ones on
+ * English, German and Spanish together. An offset has a part per character of the token at the word's edge: with one
+ * offset whatever the token, a word's start came out about 300 ms before its first token's time in English (mostly one
+ * token a word) and 200 ms in German and Spanish (words split into shorter tokens) – the mean of the three left each
+ * 50–100 ms off; by the token's length the three share one line, and a word's start is a median 20–55 ms off in all of
+ * them (was 55–110).
  */
 enum class SpeechModel(val title: String, val url: String, val sha256: String, val bytes: Long, val language: String, val tier: Int, val dtw: SpeechDtw? = null) {
-    SV_FAST("KB-Whisper base", "https://huggingface.co/KBLab/kb-whisper-base/resolve/1499d2d2f0c7ed545bd6f2eec85287cf8d8c8b38/ggml-model-q5_0.bin", "aead29b356bca8840e72a8dc2286e2d69e6702639751a1e60cb3c8eacefec546", 55_295_450, "sv", 0, SpeechDtw("base", 250, 115)),
-    SV_BEST("KB-Whisper small", "https://huggingface.co/KBLab/kb-whisper-small/resolve/3564d61a42fc210ceaa55a22a96dd64478959c78/ggml-model-q5_0.bin", "6768836a51abc902e420c613153e6d418c90ea2774e913274d02ab23170225b7", 175_209_680, "sv", 1, SpeechDtw("small", 255, 105)),
-    SV_LARGE("KB-Whisper medium", "https://huggingface.co/KBLab/kb-whisper-medium/resolve/0abe10b9d7f75d0902656e5c06c5c4d549604dc5/ggml-model-q5_0.bin", "7f8762e0ade9e0073674c0d5acae942a0b1ea98add9baa008ee89c94eaba43d0", 539_212_484, "sv", 2, SpeechDtw("medium", 355, -55)),
-    MULTI_BASE("Whisper base", "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base-q5_1.bin", "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898", 59_707_625, "", 0),
-    MULTI("Whisper small", "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small-q5_1.bin", "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb", 190_085_487, "", 1),
-    MULTI_TURBO("Whisper large-v3-turbo", "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo-q5_0.bin", "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2", 574_041_195, "", 2),
-    EN_BASE("Whisper base.en", "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.en-q5_1.bin", "4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd2f", 59_721_011, "en", 0),
-    EN_SMALL("Whisper small.en", "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small.en-q5_1.bin", "bfdff4894dcb76bbf647d56263ea2a96645423f1669176f4844a1bf8e478ad30", 190_098_681, "en", 1);
+    SV_FAST("KB-Whisper base", "https://huggingface.co/KBLab/kb-whisper-base/resolve/1499d2d2f0c7ed545bd6f2eec85287cf8d8c8b38/ggml-model-q5_0.bin", "aead29b356bca8840e72a8dc2286e2d69e6702639751a1e60cb3c8eacefec546", 55_295_450, "sv", 0, SpeechDtw("base", 105, -10, 53, 41)),
+    SV_BEST("KB-Whisper small", "https://huggingface.co/KBLab/kb-whisper-small/resolve/3564d61a42fc210ceaa55a22a96dd64478959c78/ggml-model-q5_0.bin", "6768836a51abc902e420c613153e6d418c90ea2774e913274d02ab23170225b7", 175_209_680, "sv", 1, SpeechDtw("small", 165, 5, 31, 40)),
+    SV_LARGE("KB-Whisper medium", "https://huggingface.co/KBLab/kb-whisper-medium/resolve/0abe10b9d7f75d0902656e5c06c5c4d549604dc5/ggml-model-q5_0.bin", "7f8762e0ade9e0073674c0d5acae942a0b1ea98add9baa008ee89c94eaba43d0", 539_212_484, "sv", 2, SpeechDtw("medium", 175, -55, 70, 0)),
+    MULTI_BASE("Whisper base", "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base-q5_1.bin", "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898", 59_707_625, "", 0, SpeechDtw("base", 70, 105, 51, 0)),
+    MULTI("Whisper small", "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small-q5_1.bin", "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb", 190_085_487, "", 1, SpeechDtw("small", 105, 40, 33, 25)),
+    MULTI_TURBO("Whisper large-v3-turbo", "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo-q5_0.bin", "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2", 574_041_195, "", 2, SpeechDtw("large-v3-turbo", 105, 50, 36, 20)),
+    EN_BASE("Whisper base.en", "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.en-q5_1.bin", "4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd2f", 59_721_011, "en", 0, SpeechDtw("base.en", 60, 150, 26, 22)),
+    EN_SMALL("Whisper small.en", "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small.en-q5_1.bin", "bfdff4894dcb76bbf647d56263ea2a96645423f1669176f4844a1bf8e478ad30", 190_098_681, "en", 1, SpeechDtw("small.en", 130, 30, 41, 15));
 
     /** "KB-Whisper small · 175 MB". */
     val detail: String get() = "$title · ${bytes / 1_000_000} MB"
@@ -343,17 +361,29 @@ object SpeechText {
         return out
     }
 
+    /** The shortest time a caption line is shown. */
+    private const val MIN_SHOWN = 0.7
+
     /**
-     * Sorted, without overlap (a line ends where the next begins), at least 0.7 s on screen when there is room. A gap
-     * shorter than [closeGap] is closed by holding the line: a caption blinking off and on reads as flicker.
+     * Sorted, without overlap (a line ends where the next begins), at least 0.7 s on screen: a line the next one would
+     * cut shorter keeps the screen until it has been read and the next one comes in that much later (a word said just
+     * before the next sentence flashed by in a frame or two) – unless that would leave the next one less than its own
+     * 0.7 s. A gap shorter than [closeGap] is closed by holding the line: a caption blinking off and on reads as flicker.
      */
     fun tidy(lines: List<SpeechLine>, closeGap: Double = 0.4): List<SpeechLine> {
-        val s = lines.sortedBy { it.start }
-        return s.mapIndexed { i, l ->
-            val next = s.getOrNull(i + 1)?.start ?: Double.MAX_VALUE
-            val end = maxOf(l.end, minOf(l.start + 0.7, next)).coerceAtMost(next)
-            l.copy(end = if (next - end < closeGap) next else end)
-        }.filter { it.end - it.start >= 0.05 }
+        val s = lines.sortedBy { it.start }.toMutableList()
+        for (i in s.indices) {
+            val l = s[i]
+            val after = s.getOrNull(i + 1)
+            var next = after?.start ?: Double.MAX_VALUE
+            if (after != null && next - l.start < MIN_SHOWN) {
+                val later = minOf(l.start + MIN_SHOWN, after.end - MIN_SHOWN)
+                if (later > next) { next = later; s[i + 1] = after.copy(start = later) }
+            }
+            val end = maxOf(l.end, minOf(l.start + MIN_SHOWN, next)).coerceAtMost(next)
+            s[i] = l.copy(end = if (next - end < closeGap) next else end)
+        }
+        return s.filter { it.end - it.start >= 0.05 }
     }
 
     private val fillers = setOf("eh", "ehm", "öh", "öhm", "äh", "ähm", "hm", "hmm", "mm", "mmm", "uh", "um", "uhm")
@@ -362,16 +392,21 @@ object SpeechText {
 
     /**
      * Words for captions: sounds like "eh" and a word said twice in a row are left out (only from the captions – the
-     * transcript and the audio keep them). A filler that ended a sentence hands its full stop to the word before it.
+     * transcript and the audio keep them). A filler that ended a sentence hands its full stop to the word before it, and
+     * one that began a sentence hands its capital to the word after it ("Um, today we …" → "Today we …").
      */
     fun clean(words: List<SpeechLine>): List<SpeechLine> {
         val out = ArrayList<SpeechLine>()
-        for (w in words.sortedBy { it.start }) {
+        var capital = false
+        for (word in words.sortedBy { it.start }) {
             val prev = out.lastOrNull()
-            if (bare(w.text) in fillers) {
-                if (prev != null && endsSentence(w.text) && !endsSentence(prev.text)) out[out.lastIndex] = prev.copy(text = prev.text.trimEnd(',') + w.text.last())
+            if (bare(word.text) in fillers) {
+                if (prev != null && endsSentence(word.text) && !endsSentence(prev.text)) out[out.lastIndex] = prev.copy(text = prev.text.trimEnd(',') + word.text.last())
+                else if (!endsSentence(word.text) && (prev == null || endsSentence(prev.text)) && word.text.first().isUpperCase()) capital = true
                 continue
             }
+            val w = if (capital) word.copy(text = word.text.replaceFirstChar { it.uppercase() }) else word
+            capital = false
             // "Jag jag gick" → "Jag gick": the first one's capital and start, the later one's punctuation
             if (prev != null && prev.text.none { it in ".?!…" } && bare(prev.text) == bare(w.text) && bare(w.text).none { it.isDigit() } && w.start - prev.end < 0.7) {
                 out[out.lastIndex] = w.copy(start = prev.start, text = prev.text.first() + w.text.drop(1))
@@ -745,21 +780,25 @@ object AutoCaptions {
                 // DTW word times only for word transcripts (captions don't need them, and DTW turns flash attention off)
                 val dtw = model.dtw.takeIf { words }
                 se.gendut.klipp.CrashReport.note("speech: start ${model.name}, language=$lang, vad=${vad != null}, dtw=${dtw != null}")
-                val h = withContext(Dispatchers.IO) { Whisper.nativeInit(path, dtw?.heads) }
-                if (h == 0L) error("the model could not be loaded")
-                synchronized(handleLock) { handle = h }
                 val threads = (Runtime.getRuntime().availableProcessors() / 2 + 1).coerceIn(2, 6)
-                try {
+                // (the model is freed also when the job is called off while it loads – see NativeHandle)
+                NativeHandle.use(
+                    init = { Whisper.nativeInit(path, dtw?.heads) },
+                    free = { h ->
+                        // first remove it from [handle] (under the lock) – then no abort can reach the memory being freed
+                        synchronized(handleLock) { if (handle == h) handle = 0L }
+                        Whisper.nativeFree(h)
+                    },
+                ) { h ->
+                    if (h == 0L) error("the model could not be loaded")
+                    synchronized(handleLock) { handle = h }
                     message = run.work { pcm, maxLen, onPct ->
                         val out = withContext(Dispatchers.Default) {
-                            Whisper.nativeTranscribe(h, pcm, lang, threads, maxLen, null, vad, dtw?.startMs ?: 0, dtw?.endMs ?: 0) { pct -> scope.launch { onPct(pct) } }
+                            Whisper.nativeTranscribe(h, pcm, lang, threads, maxLen, null, vad, dtw?.startMs ?: 0, dtw?.endMs ?: 0, dtw?.startCharMs ?: 0, dtw?.endCharMs ?: 0,
+                                dtw != null && Whisper.rawDtw) { pct -> scope.launch { onPct(pct) } }
                         }
                         out?.toString(Charsets.UTF_8) ?: run { currentCoroutineContext().ensureActive(); error("speech recognition failed") }
                     }
-                } finally {
-                    // first remove it from [handle] (under the lock) – then no abort can reach the memory being freed
-                    synchronized(handleLock) { handle = 0L }
-                    withContext(NonCancellable + Dispatchers.IO) { Whisper.nativeFree(h) }
                 }
             } catch (e: CancellationException) {
                 message = Str.t(R.string.transcribe_canceled)
@@ -782,5 +821,24 @@ object AutoCaptions {
     fun cancel() {
         synchronized(handleLock) { handle.takeIf { it != 0L }?.let { Whisper.nativeAbort(it) } }
         job?.cancel()
+    }
+}
+
+/**
+ * A native handle (a loaded speech model) that is freed exactly once – also when the job is called off while it is
+ * being made. The handle came back from the background thread after the call-off, the job dropped the result, and the
+ * model (55–575 MB) stayed in memory for as long as the app ran.
+ */
+internal object NativeHandle {
+    suspend fun <T> use(init: () -> Long, free: (Long) -> Unit, block: suspend (Long) -> T): T {
+        val slot = java.util.concurrent.atomic.AtomicLong(0L)
+        try {
+            // (set inside the background call: kept even when the job's resumption is dropped)
+            withContext(Dispatchers.IO) { slot.set(init()) }
+            return block(slot.get())
+        } finally {
+            val h = slot.getAndSet(0L)
+            if (h != 0L) withContext(NonCancellable + Dispatchers.IO) { free(h) }
+        }
     }
 }

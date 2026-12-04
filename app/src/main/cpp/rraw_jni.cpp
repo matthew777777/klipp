@@ -1,8 +1,11 @@
-// Klipp Lab: Rawr's RAW video (.rraw, from the Rawr 17U fork, utalpt/rawr) for the GPU develop (engine/Rraw17u.kt,
+// Rawr's RAW video (.rraw, from the Rawr 17U fork, utalpt/rawr) for the GPU develop (engine/Rraw.kt,
 // McrawConvert). The file layout is Rawr's (video/RawVideoWriter.h there):
 //   "RRAW" u32 version u32 headerBytes, the header JSON; then records: 4-byte type, u32 payloadBytes, i64 timestampNs, payload.
 //   "VFRM": u32 width, height, bits, tileRows, tileCount, u32 tileBytes[tileCount], the tiles' lossless JPEG streams.
-//   "META": f32 black[4] (R, Gr, Gb, B), f32 white, f32 asShotNeutral[3], i32 iso, i64 exposureNs.
+//   "META": f32 black[4] (R, Gr, Gb, B), f32 white, f32 asShotNeutral[3], i32 iso, i64 exposureNs (44 bytes); when
+//     the camera's lens shading map changed (always on the first META that has one) it goes on with u32 cols, u32 rows,
+//     f32 gains[rows][cols][4] (R, G on even rows, G on odd rows, B - Camera2's STATISTICS_LENS_SHADING_MAP). A META of
+//     44 bytes keeps the last map (Klipp Lab, after the Rawr 17U fork's RawVideoWriter.h).
 //   "AUDI": signed 16-bit interleaved PCM.  "END ": the recording's stats (JSON).
 // Opening reads only the record headers (an index); a frame is read and its tiles decoded when asked for, with the
 // LJ92 decoder Rawr itself uses (third_party/lj92, TinyDNG's, MIT). Everything else (the header's colour, the levels
@@ -59,7 +62,7 @@ Handle& handle(jlong h) { return *reinterpret_cast<Handle*>(h); }
 }  // namespace
 
 extern "C" JNIEXPORT jlong JNICALL
-Java_se_gendut_klipp_engine_Rraw17u_nativeOpen(JNIEnv* env, jclass, jint fd) {
+Java_se_gendut_klipp_engine_Rraw_nativeOpen(JNIEnv* env, jclass, jint fd) {
     try {
         auto h = std::make_unique<Handle>();
         h->fd = fd;
@@ -80,6 +83,8 @@ Java_se_gendut_klipp_engine_Rraw17u_nativeOpen(JNIEnv* env, jclass, jint fd) {
             // a recording cut short (the phone stopped mid-write): the frames before it are kept
             if (at + 16 + int64_t(n) > size) break;
             const Rec rec{at + 16, n, ts};
+            // (a frame of 8K × 8K at 16 bits is 128 MB uncompressed: anything larger is not a record of this format)
+            if (n > (512u << 20)) throw std::runtime_error("RRAW: record too large");
             if (std::memcmp(r, "VFRM", 4) == 0) h->frames.push_back(rec);
             else if (std::memcmp(r, "META", 4) == 0) h->metas.push_back(rec);
             else if (std::memcmp(r, "AUDI", 4) == 0) h->audio.push_back(rec);
@@ -91,18 +96,18 @@ Java_se_gendut_klipp_engine_Rraw17u_nativeOpen(JNIEnv* env, jclass, jint fd) {
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_se_gendut_klipp_engine_Rraw17u_nativeClose(JNIEnv*, jclass, jlong h) {
+Java_se_gendut_klipp_engine_Rraw_nativeClose(JNIEnv*, jclass, jlong h) {
     delete reinterpret_cast<Handle*>(h);
 }
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_se_gendut_klipp_engine_Rraw17u_nativeHeader(JNIEnv* env, jclass, jlong h) {
+Java_se_gendut_klipp_engine_Rraw_nativeHeader(JNIEnv* env, jclass, jlong h) {
     return env->NewStringUTF(handle(h).header.c_str());
 }
 
 // Per frame: timestamp, width, height (the size from each frame's own record head).
 extern "C" JNIEXPORT jlongArray JNICALL
-Java_se_gendut_klipp_engine_Rraw17u_nativeFrames(JNIEnv* env, jclass, jlong h) {
+Java_se_gendut_klipp_engine_Rraw_nativeFrames(JNIEnv* env, jclass, jlong h) {
     try {
         Handle& s = handle(h);
         std::vector<jlong> v;
@@ -122,7 +127,7 @@ Java_se_gendut_klipp_engine_Rraw17u_nativeFrames(JNIEnv* env, jclass, jlong h) {
 
 // Per META record, 10 values: timestamp, black R Gr Gb B, white, neutral R G B, iso (exposure left out).
 extern "C" JNIEXPORT jdoubleArray JNICALL
-Java_se_gendut_klipp_engine_Rraw17u_nativeMetas(JNIEnv* env, jclass, jlong h) {
+Java_se_gendut_klipp_engine_Rraw_nativeMetas(JNIEnv* env, jclass, jlong h) {
     try {
         Handle& s = handle(h);
         std::vector<jdouble> v;
@@ -140,9 +145,48 @@ Java_se_gendut_klipp_engine_Rraw17u_nativeMetas(JNIEnv* env, jclass, jlong h) {
     } catch (const std::exception& e) { fail(env, e); return nullptr; }
 }
 
+// Klipp Lab: the timestamps of the META records that carry a lens shading map, in file order.
+extern "C" JNIEXPORT jlongArray JNICALL
+Java_se_gendut_klipp_engine_Rraw_nativeShadingTimes(JNIEnv* env, jclass, jlong h) {
+    try {
+        Handle& s = handle(h);
+        std::vector<jlong> v;
+        for (const Rec& r : s.metas) if (r.bytes > 52) v.push_back(r.ts);
+        jlongArray a = env->NewLongArray(jsize(v.size()));
+        if (a) env->SetLongArrayRegion(a, 0, jsize(v.size()), v.data());
+        return a;
+    } catch (const std::exception& e) { fail(env, e); return nullptr; }
+}
+
+// Klipp Lab: map [index] (of nativeShadingTimes): cols, rows, then gains[rows][cols][4]; null when it doesn't fit.
+extern "C" JNIEXPORT jfloatArray JNICALL
+Java_se_gendut_klipp_engine_Rraw_nativeShadingMap(JNIEnv* env, jclass, jlong h, jint index) {
+    try {
+        Handle& s = handle(h);
+        int k = -1;
+        for (const Rec& r : s.metas) {
+            if (r.bytes <= 52) continue;
+            if (++k != index) continue;
+            uint8_t dim[8];
+            readAt(s.fd, r.offset + 44, dim, 8);
+            const uint32_t cols = le<uint32_t>(dim), rows = le<uint32_t>(dim + 4);
+            if (cols == 0 || rows == 0 || cols > 1024 || rows > 1024) return nullptr;
+            const size_t n = size_t(cols) * rows * 4;
+            if (52 + n * 4 > r.bytes) return nullptr;
+            std::vector<float> g(n + 2);
+            g[0] = float(cols); g[1] = float(rows);
+            readAt(s.fd, r.offset + 52, g.data() + 2, n * 4);
+            jfloatArray a = env->NewFloatArray(jsize(g.size()));
+            if (a) env->SetFloatArrayRegion(a, 0, jsize(g.size()), g.data());
+            return a;
+        }
+        return nullptr;
+    } catch (const std::exception& e) { fail(env, e); return nullptr; }
+}
+
 // Frame [index]'s CFA samples (16-bit, width x height) into [out]. Returns null when done, else the reason.
 extern "C" JNIEXPORT jstring JNICALL
-Java_se_gendut_klipp_engine_Rraw17u_nativeDecodeTo(JNIEnv* env, jclass, jlong h, jint index, jobject out) {
+Java_se_gendut_klipp_engine_Rraw_nativeDecodeTo(JNIEnv* env, jclass, jlong h, jint index, jobject out) {
     try {
         Handle& s = handle(h);
         if (index < 0 || size_t(index) >= s.frames.size()) throw std::runtime_error("RRAW: no such frame");
@@ -152,7 +196,8 @@ Java_se_gendut_klipp_engine_Rraw17u_nativeDecodeTo(JNIEnv* env, jclass, jlong h,
         const uint8_t* p = s.buf.data();
         if (r.bytes < 20) throw std::runtime_error("RRAW: short frame");
         const uint32_t w = le<uint32_t>(p), hh = le<uint32_t>(p + 4), tileRows = le<uint32_t>(p + 12), tiles = le<uint32_t>(p + 16);
-        if (!w || !hh || !tileRows || !tiles || 20 + size_t(tiles) * 4 > r.bytes) throw std::runtime_error("RRAW: bad frame head");
+        if (!w || !hh || w > 16384 || hh > 16384 || !tileRows || !tiles || tiles > hh || 20 + size_t(tiles) * 4 > r.bytes)
+            throw std::runtime_error("RRAW: bad frame head");
         auto* dst = static_cast<uint16_t*>(env->GetDirectBufferAddress(out));
         if (!dst || env->GetDirectBufferCapacity(out) < jlong(size_t(w) * hh * 2)) throw std::runtime_error("RRAW frame buffer too small");
         size_t at = 20 + size_t(tiles) * 4;
@@ -179,7 +224,7 @@ Java_se_gendut_klipp_engine_Rraw17u_nativeDecodeTo(JNIEnv* env, jclass, jlong h,
 
 // All the sound, interleaved 16-bit; [t0] gets the first block's time (ns, the frames' clock).
 extern "C" JNIEXPORT jshortArray JNICALL
-Java_se_gendut_klipp_engine_Rraw17u_nativeAudio(JNIEnv* env, jclass, jlong h, jlongArray t0) {
+Java_se_gendut_klipp_engine_Rraw_nativeAudio(JNIEnv* env, jclass, jlong h, jlongArray t0) {
     try {
         Handle& s = handle(h);
         if (s.audio.empty()) return nullptr;

@@ -294,26 +294,37 @@ private fun KlippAppContent(
     var askMode by remember { mutableStateOf(AppPrefs.askMode(context)) }
     // release the source decoder only when the source is actually closed (not when the phone rotates)
     LaunchedEffect(sourceMedia) { if (sourceMedia == null) sourcePlayback?.close() }
-    // Klipp Lab: with "add to the timeline on import" the clips are on the timeline already – the media panel stays shut
-    // Klipp Lab: a picked .mcraw is developed into a log clip first (McrawConvert), each clip going in as soon as it is
-    // ready; a picked .CRAW (Cinematic RAW Studio, by matthew777777) is developed by the import itself, with the
-    // settings asked first (CrawDevelopDialog)
+    // (with "add imported clips to the timeline" the clips are on the timeline already – the media panel stays shut)
+    // picked RAW video (.mcraw, .rraw, .CRAW, a folder of DNGs) is developed into a log clip first, at the RAW tab's
+    // settings (importMcraw: a placeholder at once, its develop in its place when ready); the progress shows in a strip
+    // that takes no touches
     var mcrawProgress by remember { mutableStateOf<String?>(null) }
-    suspend fun importPicked(picked: List<android.net.Uri>, raw: se.gendut.klipp.engine.CrawSettings = se.gendut.klipp.engine.CrawSettings()) {
-        val uris = importMcraw17u(context, picked, onEach = { controller?.import(it, keepOrder = true, crawSettings = raw) }, craw = raw) { mcrawProgress = it }
-        mcrawProgress = null
-        if (uris.isNotEmpty() && !AppPrefs.addOnImport(context)) mediaOpen = true
-    }
-    var pendingCrawImport by remember(controller, controller?.currentId) { mutableStateOf<List<android.net.Uri>?>(null) }
-    fun pick(uris: List<android.net.Uri>) {
+    fun importPicked(uris: List<android.net.Uri>, raw: se.gendut.klipp.engine.CrawSettings = se.gendut.klipp.engine.CrawSettings()) {
         val c = controller ?: return
-        if (uris.isNotEmpty()) scope.launch { if (c.hasCraw(uris)) pendingCrawImport = uris else importPicked(uris) }
+        if (uris.isEmpty()) return
+        scope.launch {
+            // Klipp Lab: in the order they were picked
+            try { importMcraw(context, uris, onEach = { c.import(it, keepOrder = true, crawSettings = raw) }) { mcrawProgress = it } } finally { mcrawProgress = null }
+        }
+        if (!AppPrefs.addOnImport(context)) mediaOpen = true
+    }
+    /**
+     * Picked files (the system picker or Klipp's own) go in; with RAW video among them – any format – its develop is
+     * asked first (log, EI, quality, quick import: RawImportDialog), the same for all (an RGB-cell .CRAW, developed on the
+     * CPU, gets the same EI and quality and the nearest log it can make).
+     */
+    var pendingRawImport by remember(controller, controller?.currentId) { mutableStateOf<List<android.net.Uri>?>(null) }
+    fun pick(uris: List<android.net.Uri>) {
+        if (controller == null || uris.isEmpty()) return
+        scope.launch {
+            val raw = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { uris.count { se.gendut.klipp.engine.RawKind.of(context, it) != null } }
+            if (raw > 0) pendingRawImport = uris else importPicked(uris)
+        }
     }
     val picker = rememberVideoPicker { uris -> pick(uris) }
-    pendingCrawImport?.let { files ->
-        CrawDevelopDialog(se.gendut.klipp.engine.CrawSettings(), importing = true, onClose = { pendingCrawImport = null }) {
-            scope.launch { importPicked(files, it) }
-        }
+    pendingRawImport?.let { files ->
+        val count = remember(files) { files.size }
+        RawImportDialog(count, onClose = { pendingRawImport = null }) { importPicked(files, McrawFolder.crawSettings(context)) }
     }
     // Klipp Lab: Klipp's own video picker (previews of log video, newest first); its "Files app" opens the system one
     var videoPicker by remember { mutableStateOf(false) }
@@ -380,10 +391,10 @@ private fun KlippAppContent(
         }
         if (c.snapshot.sequence?.video?.any { it.clips.isNotEmpty() } != true) { toaster.show(Str.t(R.string.app_timeline_empty)); return }
         // Klipp Lab: MotionCam / Rawr clips still in their placeholder or quick (half size) develop: the export waits for the full ones
-        val drafts = c.snapshot.media.count { m -> c.uriOf(m.id).let { se.gendut.klipp.engine.McrawStore17u.isDraft(context, it) || se.gendut.klipp.engine.Placeholder17u.isPlaceholder(it) } }
+        val drafts = c.snapshot.media.count { m -> c.uriOf(m.id).let { se.gendut.klipp.engine.McrawStore.isDraft(context, it) || se.gendut.klipp.engine.Placeholder.isPlaceholder(it) } }
         if (drafts > 0) {
             toaster.show("$drafts RAW clip(s) still developing at full size" +
-                (se.gendut.klipp.engine.McrawStore17u.working?.let { " ($it)" } ?: "") + " – export when they're done.")
+                (se.gendut.klipp.engine.McrawStore.working?.let { " ($it)" } ?: "") + " – export when they're done.")
             return
         }
         state.playing = false
@@ -416,6 +427,9 @@ private fun KlippAppContent(
         val look = lookOf(grade)
         val master = mixMaster(mix)
         val grades = HashMap(gs.grades)
+        // the matte, the transitions' blur and what titles follow, as they are now: the export is built later and reads
+        // them for every frame, perhaps with another project open (see CompositionBuilder.buildFull)
+        val side = se.gendut.klipp.engine.ProjectSide.frozen()
         state.playing = false
         // run by the export service once it is in the foreground (refused: the dialog below, nothing made)
         // (Klipp Lab: the frames it makes, for the export screen's frames per second)
@@ -442,7 +456,7 @@ private fun KlippAppContent(
         se.gendut.klipp.engine.ExportJobs.start(context, name) { ctx, onProgress ->
             if (proRes.isNotEmpty()) try { se.gendut.klipp.engine.ProRes.await(ctx, proRes) }
                 catch (e: kotlin.coroutines.cancellation.CancellationException) { throw e } catch (e: Exception) { return@start Result.failure(e) }
-            se.gendut.klipp.engine.Exporter.export(ctx, snap, uris, name, look, master, grades, st, onProgress)
+            se.gendut.klipp.engine.Exporter.export(ctx, snap, uris, name, look, master, grades, st, side, onProgress)
         }
     }
     // while an export runs the preview lets go of its decoders (a screen that comes back during one too); after it,
@@ -766,12 +780,35 @@ private fun KlippAppContent(
             .put("safeZone", org.json.JSONObject().put("platform", state.safeZone ?: "").put("alpha", state.safeZoneAlpha.toDouble()))
             .put("matte", se.gendut.klipp.engine.ProjectMatte.toJson())
             .put("fit", se.gendut.klipp.engine.ProjectFit.toJson())
-            .put("magnetic", state.magSide.toJson()) }
+            .put("magnetic", state.magSide.toJson())
+            .put("duckMarks", DuckMark.toJson(state.duckMarks)) }
         // the pieces get the clip's grade as part of the split (undone with it) – no separate color step
         controller.onSplit = { old, fresh ->
             gs.grades[old]?.let { g -> gs.setAll(fresh.associateWith { g }, record = false) }
+            gs.handOn(old, fresh)
+            se.gendut.klipp.engine.TransitionLooks.handOn(old, fresh)
             // the pieces of a disconnected clip stay disconnected (part of the cut, no step of its own)
             if (old in state.magSide.disconnected) state.magSide = state.magSide.copy(disconnected = state.magSide.disconnected + fresh)
+        }
+        // copy and paste: a copy gets the grade its original had when it was copied (with the key, mask, blend and crop –
+        // they are the grade's); Paste attributes puts the parts asked for on the receiving clips, undone with the
+        // engine's step of the same paste (or as a step of its own when the engine had nothing to change)
+        var copiedGrades = emptyMap<Long, se.gendut.klipp.engine.ClipGrade>()
+        controller.onCopied = { ids -> copiedGrades = ids.mapNotNull { id -> gs.grades[id]?.let { id to it } }.toMap() }
+        controller.onPasted = { made ->
+            val grades = made.mapNotNull { (new, old) -> copiedGrades[old]?.let { new to it } }.toMap()
+            if (grades.isNotEmpty()) gs.setAll(grades, record = false)
+        }
+        controller.onAttributes = { source, targets, what, step ->
+            val src = source?.let { copiedGrades[it] } ?: se.gendut.klipp.engine.ClipGrade()
+            val before = targets.associateWith { gs.grades[it] ?: se.gendut.klipp.engine.ClipGrade() }
+            val after = before.mapValues { (_, g) -> se.gendut.klipp.engine.ClipCopy.grade(src, g, what) }
+            if (after != before) {
+                gs.setAll(after, record = false)
+                val undo = { gs.setAll(before, record = false) }
+                val redo = { gs.setAll(after, record = false) }
+                if (step != null) state.linkToStep(step, undo, redo) else state.recordSide(Str.t(R.string.projectcontroller_undo_paste_attributes), undo, redo)
+            }
         }
         controller.onNewClips = { ids ->
             val added = ids.toSet()
@@ -779,8 +816,9 @@ private fun KlippAppContent(
             controller.snapshot.sequence?.video.orEmpty().forEach { track ->
                 for (clip in track.clips) {
                     if (clip.id !in added) continue
-                    // a CRAW develop is log: it starts with an OpenDRT node from its own log (Klipp Lab: MotionCam / Rawr develops carry their log in the clip's input, McrawStore17u)
-                    val log = controller.crawSettings(clip.item)?.log ?: continue
+                    // a RAW develop (CRAW, MotionCam, Rawr, DNG) is log: it starts with an OpenDRT node from its own log
+                    val log = controller.crawSettings(clip.item)?.log
+                        ?: se.gendut.klipp.engine.McrawStore.logOf(context, controller.uriOf(clip.item)) ?: continue
                     changes[clip.id] = se.gendut.klipp.engine.ClipGrade(nodes = listOf(
                         se.gendut.klipp.engine.GradeNode(1, drt = se.gendut.klipp.engine.Drt(input = log.key)),
                     ))
@@ -801,6 +839,7 @@ private fun KlippAppContent(
         controller.onExtraRestore = { o ->
             gs.load(o.optJSONObject("grades"))
             state.magSide = MagSide.fromJson(o.optJSONObject("magnetic"))
+            state.duckMarks = DuckMark.fromJson(o.optJSONObject("duckMarks"))
             se.gendut.klipp.engine.RenderCache.renderAll = false
             se.gendut.klipp.engine.RenderCache.halted = false
             se.gendut.klipp.engine.TransitionLooks.load(o.optJSONObject("transitionBlur"))
@@ -829,6 +868,10 @@ private fun KlippAppContent(
         state.onRemoveMarker = { controller.removeMarker(it); toaster.show(Str.t(R.string.app_marker_removed)) }
         state.onClearMarkers = { controller.clearMarkers(); toaster.show(Str.t(R.string.app_markers_removed)) }
         state.onSpeed = { id, p -> CrashReport.note("speed $p % on clip $id"); controller.setSpeed(id, p) }
+        state.onFitLength = { id, s -> CrashReport.note("length $s s by speed on clip $id"); controller.fitLength(id, s) }
+        state.onCopyClips = { ids -> CrashReport.note("copy ${ids.size} clips"); controller.copyClips(ids) }
+        state.onPasteClips = { at, insert -> CrashReport.note("paste at $at insert=$insert"); controller.pasteClips(at.toDouble(), insert) }
+        state.onPasteAttributes = { ids, what -> CrashReport.note("paste attributes on ${ids.size} clips: $what"); controller.pasteAttributes(ids, what) }
         state.onBeatMarkers = { controller.addBeatMarkers(it) }
         state.onReframe = { id -> AutoReframe.start(context, controller, id) { m -> toaster.show(m) } }
         state.onFollowPerson = { id -> state.inspecting = false; addSheet = null; followPersonFor = id }
@@ -1347,9 +1390,17 @@ private fun KlippAppContent(
             AddAction.SOUND -> audioTools?.addSound?.let { add ->
                 // simple mode: Sounds, with the mockup's two switches under the list (ducking, a fade at the film's end)
                 val footer: (@Composable () -> Unit)? = if (state.simple) ({
-                    SimpleSoundSwitches(state, audioTools.duck, audioTools.unduck) { ids, end, on -> controller?.fadeSoundsAtEnd(ids, end, on) ?: Result.success(0) }
+                    // (simple mode's switch: only the ducking's own curves – one drawn by hand stays)
+                    SimpleSoundSwitches(state, { t, db, kept -> controller?.autoDuck(t, db, keepOwnCurves = true, onKept = kept) ?: Result.success(0) },
+                        { t -> controller?.removeDucking(t, onlyDucking = true) ?: Result.success(0) },
+                        { ids, end, on -> controller?.fadeSoundsAtEnd(ids, end, on) ?: Result.success(0) }) { on, block ->
+                        val c = controller
+                        if (c == null) block()
+                        else c.asOneStep(Str.t(if (on) R.string.projectcontroller_undo_duck_music else R.string.projectcontroller_undo_remove_ducking)) { block() }
+                    }
                 }) else null
-                SoundFxSheet(onDismiss = { addSheet = null }, speech = true, title = if (state.simple) stringResource(R.string.simple_sounds) else null, footer = footer) { file, name, secs -> add(file, name, secs); addSheet = null }
+                SoundFxSheet(onDismiss = { addSheet = null }, speech = true, title = if (state.simple) stringResource(R.string.simple_sounds) else null, footer = footer,
+                    inUse = { controller?.mediaInUse() ?: emptySet() }) { file, name, secs -> add(file, name, secs); addSheet = null }
             }
             AddAction.VOICE -> VoiceSheet(voice) { addSheet = null }
             AddAction.TITLE -> TitleSheet(state) { addSheet = null }
@@ -1419,14 +1470,24 @@ private fun KlippAppContent(
                     },
                 ) { n, w, h, f, sr, fill ->
                     showSettings = false
-                    if (matte != se.gendut.klipp.engine.ProjectMatte.value) { se.gendut.klipp.engine.ProjectMatte.value = matte; controller.requestSave() }
+                    // (the matte is a step to undo, like the look it is part of: it was set and saved with none)
+                    val matteWas = se.gendut.klipp.engine.ProjectMatte.value
+                    if (matte != matteWas) {
+                        val matteNow = matte
+                        se.gendut.klipp.engine.ProjectMatte.value = matteNow; controller.requestSave()
+                        state.recordSide(Str.t(R.string.matte_title), { se.gendut.klipp.engine.ProjectMatte.value = matteWas; controller.requestSave() },
+                            { se.gendut.klipp.engine.ProjectMatte.value = matteNow; controller.requestSave() })
+                    }
                     if (n != controller.currentName) controller.renameProject(controller.currentId, n)
                     // the clips follow the project's Fill / Fit: on a new frame, or when the setting changes (a setting kept for clips added
                     // later too)
-                    val fitChanged = fill != se.gendut.klipp.engine.ProjectFit.fill
+                    // (the setting itself is undone and redone with the step that changes the clips' scales, see fitStep)
+                    val fitWas = se.gendut.klipp.engine.ProjectFit.fill
+                    val fitChanged = fill != fitWas
                     if (fitChanged) { se.gendut.klipp.engine.ProjectFit.fill = fill; controller.requestSave() }
-                    if (q == null || w != q.width || h != q.height || kotlin.math.abs(f - controller.snapshot.fps) > 0.001 || sr != q.sampleRate) controller.setSequenceSettings(w, h, f, sr, fill = fill)
-                    else if (fitChanged) controller.refitToFrame(fill)
+                    if (q == null || w != q.width || h != q.height || kotlin.math.abs(f - controller.snapshot.fps) > 0.001 || sr != q.sampleRate)
+                        controller.setSequenceSettings(w, h, f, sr, fill = fill, fitWas = fitWas.takeIf { fitChanged })
+                    else if (fitChanged) controller.refitToFrame(fill, fitWas)
                 }
             }
         }
@@ -1459,7 +1520,7 @@ private fun KlippAppContent(
 
         // the MotionCam / CRAW develops' progress (and the LUT import's): a strip that doesn't block - the develop goes on in
         // the background and the clips already in can be edited
-        val developStatus17u = mcrawProgress ?: se.gendut.klipp.engine.McrawStore17u.working?.let { "Developing $it" } ?: se.gendut.klipp.engine.CrawImport.status ?: se.gendut.klipp.engine.LutStore.status
+        val developStatus17u = mcrawProgress ?: se.gendut.klipp.engine.McrawStore.working?.let { "Developing $it" } ?: se.gendut.klipp.engine.LutStore.status
         AnimatedVisibility(
             videoPicker,
             enter = slideInVertically(spring(0.8f, 380f)) { it / 4 } + fadeIn(),
@@ -1579,17 +1640,18 @@ internal fun RenderChip(modifier: Modifier, selection: ClosedFloatingPointRange<
     AnimatedVisibility(p != null || todo || preparing, modifier = modifier, enter = fadeIn() + scaleIn(initialScale = 0.8f), exit = fadeOut() + scaleOut(targetScale = 0.8f)) {
         val actionable = p != null || todo || rc.renderAll
         Row(
-            Modifier.height(30.dp).clip(RoundedCornerShape(15.dp)).background(K.SurfaceHighest)
+            // (as high as the ruler's row lets it be: it lies in that row, see Shell)
+            Modifier.height(24.dp).clip(RoundedCornerShape(12.dp)).background(K.SurfaceHighest)
                 .then(if (!actionable) Modifier else Modifier.clickable {
                     haptics.confirm()
                     if (p != null || rc.renderAll) { rc.renderAll = false; rc.renderRange = null; rc.halted = true }
                     else { rc.halted = false; rc.renderRange = if (selTodo) selection else null; rc.renderAll = true }
                 })
-                .padding(horizontal = 10.dp).testTag("renderChip"),
+                .padding(horizontal = 9.dp).testTag("renderChip"),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(Ic.Bolt, null, tint = if (p != null) K.Primary else K.OnSurface, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(4.dp))
+            Icon(Ic.Bolt, null, tint = if (p != null) K.Primary else K.OnSurface, modifier = Modifier.size(14.dp))
+            Spacer(Modifier.width(3.dp))
             Text(
                 when {
                     rc.waitingForDevelop -> stringResource(R.string.mcraw_waiting_develops)
@@ -1600,7 +1662,7 @@ internal fun RenderChip(modifier: Modifier, selection: ClosedFloatingPointRange<
                     todo -> stringResource(R.string.app_render)
                     else -> pluralStringResource(R.plurals.app_preparing, prep.size, prep.size, prepPct)
                 },
-                color = K.OnSurface, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                color = K.OnSurface, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1,
             )
         }
     }

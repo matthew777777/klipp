@@ -15,7 +15,7 @@ import java.io.File
  * same settings reuses its develop. index.json keeps what each develop was made from (source and EI), for the RAW
  * settings to come. A develop no project uses any more (the project or the clip deleted) is removed by [clean].
  */
-object McrawStore17u {
+object McrawStore {
     fun dir(c: Context) = File(c.filesDir, "mcraw").apply { mkdirs() }
 
     /** Bumped when develops are made or removed, so the storage figures in Settings follow. */
@@ -28,15 +28,26 @@ object McrawStore17u {
      * The develop of [src] (named [name]) at [ei] into [out] (an [OpenDrt.Input] key): the same source at the same
      * settings is the same file.
      */
-    fun fileFor(c: Context, src: Uri, name: String, ei: Int, out: String = DEFAULT_OUT, wb: String = "", draft: Boolean = false): File {
+    fun fileFor(c: Context, src: Uri, name: String, ei: Int, out: String = DEFAULT_OUT, wb: String = "", draft: Boolean = false, high: Boolean = false): File {
         val base = name.substringBeforeLast('.').replace(Regex("[^A-Za-z0-9_.-]"), "_").take(60)
-        val key = src.toString() + "|ei" + ei + (if (out != DEFAULT_OUT) "|$out" else "") + (if (wb.isNotEmpty()) "|wb$wb" else "") + (if (draft) "|draft" else "")
+        // (a quick develop is the same whatever the quality: only the full one is made at High)
+        val hq = high && !draft
+        // Klipp Lab: a white balance other than as shot is part of the develop too
+        val key = src.toString() + "|ei" + ei + (if (out != DEFAULT_OUT) "|$out" else "") + (if (wb.isNotEmpty()) "|wb$wb" else "") + (if (draft) "|draft" else "") + (if (hq) "|high" else "")
         val h = key.hashCode().toUInt().toString(16)
-        return File(dir(c), "${base}_ei${ei}${if (out != DEFAULT_OUT) "_$out" else ""}${if (wb.isNotEmpty()) "_wb" else ""}${if (draft) DRAFT else ""}_$h.mp4")
+        return File(dir(c), "${base}_ei${ei}${if (out != DEFAULT_OUT) "_$out" else ""}${if (wb.isNotEmpty()) "_wb" else ""}${if (hq) "_hq" else ""}${if (draft) DRAFT else ""}_$h.mp4")
     }
 
     /** Klipp Lab: a quick develop's file name mark (half size, see [develop]'s draft). */
     private const val DRAFT = "_draft"
+
+    /** Whether [uri] is one of MotionCam's develops or placeholders (a path check only – safe on the main thread). */
+    fun isMine(c: Context, uri: Uri?): Boolean =
+        uri?.scheme == "file" && File(uri.path ?: "").parentFile?.absolutePath == dir(c).absolutePath
+
+    /** The log a MotionCam clip on [uri] is developed into (for its OpenDRT node); null when it is not one. Main thread. */
+    fun logOf(c: Context, uri: Uri?): OpenDrt.Input? =
+        if (!isMine(c, uri)) null else CameraLog.of(uri) ?: OpenDrt.Input.of(DEFAULT_OUT)
 
     /** A quick (half size) develop, still waiting for its full one ([finishDrafts]). */
     fun isDraft(c: Context, uri: Uri?): Boolean {
@@ -45,42 +56,73 @@ object McrawStore17u {
         return f.parentFile?.absolutePath == dir(c).absolutePath && f.name.contains(DRAFT + "_")
     }
 
-    /** The white balance settings as a key (empty = as shot). */
+    /** Klipp Lab: the white balance settings as a key (empty = as shot). */
     private fun wbKey(camWb: FloatArray?, live: Pair<String, FloatArray>?): String {
         fun f(a: FloatArray?) = a?.takeIf { v -> v.any { kotlin.math.abs(it - 1f) > 1e-4f } }?.joinToString(",") { "%.4f".format(java.util.Locale.ROOT, it) }
         return listOfNotNull(f(camWb), live?.let { l -> f(l.second)?.let { "${l.first}:$it" } }).joinToString("|")
     }
 
-    /** Develops [src] (or reuses its develop). Blocking: call off the main thread. */
-    /** [ei0] ≤ 0: Auto ([McrawConvert.autoEi], 800 when the file can't be measured). */
-    /** [camWb], [liveWb]: white balance (see McrawConvert.convert). */
-    /** [draft]: half size, no demosaic – quick, for editing; [finishDrafts] makes the full one in the background. */
-    /** [auto]: the EI was picked by Auto (kept when a draft's EI is used again for its full develop). */
+    /**
+     * Develops [src] (or reuses its develop). [ei0] ≤ 0: Auto ([McrawConvert.autoEi], 800 when the file can't be
+     * measured). [draft]: half size, no demosaic – quick, for editing; [finishDrafts] makes the full one in the
+     * background. [auto]: the EI was picked by Auto (kept when a draft's EI is used again for its full develop).
+     * Klipp Lab: [camWb], [liveWb]: white balance (see McrawConvert.convert).
+     * Blocking: call off the main thread.
+     */
     fun develop(c: Context, src: Uri, name: String, ei0: Int, out: String = DEFAULT_OUT,
                 camWb: FloatArray? = null, liveWb: Pair<String, FloatArray>? = null, draft: Boolean = false,
-                auto: Boolean = ei0 <= 0, progress: (Float) -> Unit): McrawConvert.Result {
+                auto: Boolean = ei0 <= 0, high: Boolean = false, progress: (Float) -> Unit): McrawConvert.Result {
         val ei = if (ei0 <= 0) McrawConvert.autoEi(c, src) ?: 800 else ei0
-        val f = fileFor(c, src, name, ei, out, wbKey(camWb, liveWb), draft)
+        val f = fileFor(c, src, name, ei, out, wbKey(camWb, liveWb), draft, high)
         if (f.exists() && f.length() > 0) {
-            if (infoOfFile(c, f) == null) record(c, f, src, name, ei, out, auto, camWb)
+            if (infoOfFile(c, f) == null) record(c, f, src, name, ei, out, auto, camWb, high)
+            CameraLog.remember(Uri.fromFile(f), OpenDrt.Input.of(out))
             return McrawConvert.Result(Uri.fromFile(f), "Reused ${f.name}", "")
         }
-        val r = McrawConvert.convert(c, src, draft = draft, outFile = f, ei = ei, out = out, camWb = camWb, liveWb = liveWb, progress = progress)
-        if (r.uri != null) { record(c, f, src, name, ei, out, auto, r.camWb); revision++ }
+        val r = McrawConvert.convert(c, src, f, ei, out, draft, high && !draft, camWb = camWb, liveWb = liveWb, progress = progress)
+        if (r.uri != null) {
+            record(c, f, src, name, ei, out, auto, r.camWb, high); revision++
+            CameraLog.remember(r.uri, OpenDrt.Input.of(out))
+        }
         return r
     }
 
-    @Synchronized private fun record(c: Context, f: File, src: Uri, name: String, ei: Int, out: String, auto: Boolean, camWb: FloatArray?) {
+    @Synchronized private fun record(c: Context, f: File, src: Uri, name: String, ei: Int, out: String, auto: Boolean, camWb: FloatArray? = null, high: Boolean = false) {
         val o = runCatching { JSONObject(index(c).readText()) }.getOrDefault(JSONObject())
-        val e = JSONObject().put("source", src.toString()).put("name", name).put("ei", ei).put("auto", auto).put("out", out).put("made", System.currentTimeMillis())
+        val e = JSONObject().put("source", src.toString()).put("name", name).put("ei", ei).put("auto", auto).put("out", out)
+            .put("high", high).put("made", System.currentTimeMillis())
+        // Klipp Lab: the camera white balance baked into the develop
         camWb?.takeIf { v -> v.any { kotlin.math.abs(it - 1f) > 1e-4f } }?.let { e.put("wb", org.json.JSONArray(it.map { x -> x.toDouble() })) }
         o.put(f.name, e)
         runCatching { index(c).writeText(o.toString()) }
     }
 
     /** What a develop was made from. */
-    data class Info(val source: Uri, val name: String, val ei: Int, val out: String, val auto: Boolean = false,
-                    /** Camera white balance over as shot baked into the develop (null = as shot). */
+    /**
+     * A placeholder ([Placeholder]) for [src]'s develop at [ei] (≤ 0: Auto) into [out]: noted like a develop, so a
+     * placeholder left behind (the app closed while it was developing) is developed when its project is opened again.
+     */
+    fun notePlaceholder(c: Context, placeholder: Uri, src: Uri, name: String, ei: Int, out: String, high: Boolean = false) {
+        val f = File(placeholder.path ?: return)
+        if (f.parentFile?.absolutePath != dir(c).absolutePath) return
+        record(c, f, src, name, ei, out, ei <= 0, high = high)
+        // the clip's OpenDRT node is made when the placeholder goes in – it needs the develop's log already
+        CameraLog.remember(placeholder, OpenDrt.Input.of(out))
+    }
+
+    /**
+     * The log each develop among [uris] was made into, for [CameraLog]: a new OpenDRT or film node on such a clip starts
+     * from it. Reads the index: off the main thread.
+     */
+    fun rememberLogs(c: Context, uris: Collection<Uri>) {
+        val mine = uris.filter { it.scheme == "file" && File(it.path ?: "").parentFile?.absolutePath == dir(c).absolutePath }
+        if (mine.isEmpty()) return
+        val o = runCatching { JSONObject(index(c).readText()) }.getOrNull() ?: return
+        for (u in mine) o.optJSONObject(File(u.path ?: continue).name)?.let { CameraLog.remember(u, OpenDrt.Input.of(it.optString("out", DEFAULT_OUT))) }
+    }
+
+    /** [high]: the full develop at High quality (see [McrawConvert.convert]). Klipp Lab: [camWb] the camera white balance over as shot baked in (null = as shot). */
+    data class Info(val source: Uri, val name: String, val ei: Int, val out: String, val auto: Boolean = false, val high: Boolean = false,
                     val camWb: List<Float>? = null)
 
     /** The develop behind [uri] (a clip's file), or null when it is not one. Reads a small file: off the main thread. */
@@ -95,7 +137,7 @@ object McrawStore17u {
         val o = runCatching { JSONObject(index(c).readText()).optJSONObject(f.name) }.getOrNull() ?: return null
         val src = o.optString("source").takeIf { it.isNotEmpty() } ?: return null
         val wb = o.optJSONArray("wb")?.takeIf { it.length() == 3 }?.let { a -> List(3) { a.getDouble(it).toFloat() } }
-        return Info(Uri.parse(src), o.optString("name", f.name), o.optInt("ei", 800), o.optString("out", DEFAULT_OUT), o.optBoolean("auto", false), wb)
+        return Info(Uri.parse(src), o.optString("name", f.name), o.optInt("ei", 800), o.optString("out", DEFAULT_OUT), o.optBoolean("auto", false), o.optBoolean("high", false), wb)
     }
 
     /**
@@ -103,41 +145,33 @@ object McrawStore17u {
      * left behind is removed by [clean] once no project uses it.
      */
     @Volatile var relink: ((old: Uri, new: Uri) -> Unit)? = null
-    /** Klipp Lab: whether the open project has a media item on this file (a placeholder handed over, see Placeholder17u). Main thread. */
+    /** Klipp Lab: whether the open project has a media item on this file (a placeholder handed over, see Placeholder). Main thread. */
     @Volatile var has: ((Uri) -> Boolean)? = null
     /** Klipp Lab: takes this file's media out of the open project, with its clips (a placeholder whose develop failed). */
     @Volatile var remove: ((Uri) -> Unit)? = null
     /** Klipp Lab: develops what the open project still has as quick develops or placeholders (set by the open project). */
     @Volatile var kick: (() -> Unit)? = null
 
-    /**
-     * Klipp Lab (as in Klipp 0.22, Flabbjaxaren, 22134e9): a placeholder for [src]'s develop at [ei] (≤ 0: Auto) into
-     * [out], noted like a develop – one left behind (the app closed while it was developing, or its develop failed) is
-     * developed when its project is opened again or the import is done.
-     */
-    fun notePlaceholder(c: Context, placeholder: Uri, src: Uri, name: String, ei: Int, out: String) {
-        val f = File(placeholder.path ?: return)
-        if (f.parentFile?.absolutePath != dir(c).absolutePath) return
-        record(c, f, src, name, ei, out, ei <= 0, null)
-    }
 
     /** How many times a placeholder left behind was developed in this run (two at most: a file that can't be developed isn't tried for good). */
     private val tries = java.util.concurrent.ConcurrentHashMap<String, Int>()
 
     /** The develop running in the background for the RAW settings: "name: 42 %", null = none. */
     var working by androidx.compose.runtime.mutableStateOf<String?>(null)
+    private fun workingText(name: String, p: Float, full: Boolean = false) =
+        se.gendut.klipp.Str.t(if (full) se.gendut.klipp.R.string.mcraw_working_full else se.gendut.klipp.R.string.mcraw_working, name, (p * 100).toInt())
     private val bg = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
 
     /**
      * Develops [info]'s source again at [ei] into [out] in the background and, when done, puts it in the place of
      * [old] in the project; [done] (on the main thread) gets the new file, or null and the reason.
      */
-    fun redevelop(c: Context, old: Uri, info: Info, ei: Int, out: String, liveWb: Pair<String, FloatArray>? = null, done: (Uri?, String) -> Unit) {
+    fun redevelop(c: Context, old: Uri, info: Info, ei: Int, out: String, liveWb: Pair<String, FloatArray>? = null, high: Boolean = info.high, done: (Uri?, String) -> Unit) {
         if (working != null) return
         val app = c.applicationContext
         working = "${info.name}: 0 %"
         bg.launch {
-            val r = runCatching { develop(app, info.source, info.name, ei, out, info.camWb?.toFloatArray(), liveWb) { p -> working = "${info.name}: ${(p * 100).toInt()} %" } }
+            val r = runCatching { develop(app, info.source, info.name, ei, out, info.camWb?.toFloatArray(), liveWb, high = high) { p -> working = workingText(info.name, p) } }
                 .getOrElse { McrawConvert.Result(null, it.message ?: it.toString(), "") }
             runCatching { File(app.getExternalFilesDir(null), "mcraw_convert.txt").writeText(r.summary + "\n" + r.log) }
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
@@ -194,7 +228,7 @@ object McrawStore17u {
         val app = c.applicationContext
         for (u in uris) {
             // Klipp Lab: also a placeholder no import is developing any more (Klipp 0.22, Flabbjaxaren, 60ef1b9)
-            val left = Placeholder17u.isPlaceholder(u) && !importing && (tries[u.toString()] ?: 0) < 2
+            val left = Placeholder.isPlaceholder(u) && !importing && (tries[u.toString()] ?: 0) < 2
             if (!(isDraft(app, u) || left) || !queued.add(u.toString())) continue
             if (left) tries[u.toString()] = (tries[u.toString()] ?: 0) + 1
             if (drafts++ == 0) Proxies.hold(true)
@@ -208,8 +242,8 @@ object McrawStore17u {
                         while (importing || working != null) kotlinx.coroutines.delay(500)
                         working = "${info.name} (full size): 0 %"
                         runCatching {
-                            develop(app, info.source, info.name, info.ei, info.out, info.camWb?.toFloatArray(), auto = info.auto) { p ->
-                                working = "${info.name} (full size): ${(p * 100).toInt()} %"
+                            develop(app, info.source, info.name, info.ei, info.out, info.camWb?.toFloatArray(), auto = info.auto, high = info.high) { p ->
+                                working = workingText(info.name, p, full = true)
                             }
                         }.getOrNull()
                     }
@@ -246,7 +280,7 @@ object McrawStore17u {
             if (f.name == "index.json") continue
             val stale = f.name.endsWith(".part") && System.currentTimeMillis() - f.lastModified() > 60 * 60 * 1000L
             // (a placeholder just made may not be in a saved project yet: it is left a while)
-            val young = f.name.contains(Placeholder17u.MARK) && System.currentTimeMillis() - f.lastModified() < 30 * 60 * 1000L
+            val young = f.name.contains(Placeholder.MARK) && System.currentTimeMillis() - f.lastModified() < 30 * 60 * 1000L
             val unused = f.name.endsWith(".mp4") && !young && texts.none { it.contains(f.name) }
             if (stale || unused) {
                 f.delete()

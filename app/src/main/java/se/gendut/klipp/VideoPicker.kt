@@ -142,7 +142,7 @@ object VideoLibrary {
     }
 }
 
-/** Klipp Lab: the picker's "folder" key of the RAW tab (every RAW video, RawPicker17u; no real folder is named so). */
+/** Klipp Lab: the picker's "folder" key of the RAW tab (every RAW video, RawPicker; no real folder is named so). */
 private const val RAW_FOLDER = "\u0000raw"
 /** Klipp Lab: the Pictures chip's key (the phone's photos, any folder). */
 private const val PICS_FOLDER = "\u0000pictures"
@@ -151,6 +151,43 @@ private const val LOG_FOLDER = "\u0000log"
 /** Klipp Lab: the cards' tags are read two files at a time (a long list doesn't swamp the storage). */
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 private val TAGS_IO = Dispatchers.IO.limitedParallelism(2)
+
+/** How the picker's cards are sorted, kept between visits. */
+enum class PickSort(@androidx.annotation.StringRes val label: Int) {
+    NEWEST(R.string.videopicker_sort_newest), OLDEST(R.string.videopicker_sort_oldest), NAME(R.string.videopicker_sort_name),
+    LONGEST(R.string.videopicker_sort_longest), LARGEST(R.string.videopicker_sort_largest);
+
+    fun apply(l: List<VideoLibrary.Video>): List<VideoLibrary.Video> = when (this) {
+        NEWEST -> l.sortedByDescending { it.time }
+        OLDEST -> l.sortedBy { it.time }
+        NAME -> l.sortedBy { it.name.lowercase() }
+        LONGEST -> l.sortedByDescending { it.durationMs }
+        LARGEST -> l.sortedByDescending { it.bytes }
+    }
+
+    companion object {
+        private fun p(c: Context) = c.getSharedPreferences("klipp", Context.MODE_PRIVATE)
+        fun load(c: Context) = runCatching { valueOf(p(c).getString("pickSort", null) ?: "") }.getOrDefault(NEWEST)
+        fun save(c: Context, s: PickSort) { p(c).edit().putString("pickSort", s.name).apply() }
+    }
+}
+
+@Composable
+private fun PickSortButton(sort: PickSort, onChange: (PickSort) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        PillButton(stringResource(sort.label), { open = true }, icon = Ic.ChevronDown, filled = false, modifier = Modifier.padding(end = 6.dp).testTag("videoPicker:sort"))
+        androidx.compose.material3.DropdownMenu(open, { open = false }, containerColor = K.SurfaceHighest) {
+            PickSort.entries.forEach { s ->
+                androidx.compose.material3.DropdownMenuItem(
+                    text = { Text(stringResource(s.label), color = if (s == sort) K.Primary else K.OnSurface, fontSize = 14.sp, fontWeight = if (s == sort) FontWeight.Bold else FontWeight.Normal) },
+                    onClick = { open = false; onChange(s) },
+                    modifier = Modifier.testTag("videoPicker:sort:${s.name}"),
+                )
+            }
+        }
+    }
+}
 
 @Composable
 fun VideoPickerScreen(onImport: (List<Uri>) -> Unit, onFilesApp: () -> Unit, onClose: () -> Unit, status: String? = null) {
@@ -170,7 +207,7 @@ fun VideoPickerScreen(onImport: (List<Uri>) -> Unit, onFilesApp: () -> Unit, onC
     val regrantPick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { u ->
         val files = regrant
         regrant = null
-        if (u != null && files != null) { RawSources17u.add(ctx, u); retry = files }
+        if (u != null && files != null) { RawSources.add(ctx, u); retry = files }
     }
     // when the Allow access button asked (0 = the request on opening): an answer within a moment came without a dialog
     val tapped = remember { longArrayOf(0L) }
@@ -214,7 +251,7 @@ fun VideoPickerScreen(onImport: (List<Uri>) -> Unit, onFilesApp: () -> Unit, onC
     // picked, in the order they were picked
     var picked by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var rawShown by remember { mutableStateOf<List<Uri>>(emptyList()) }
-    var sort by remember { mutableStateOf(PickSort17u.load(ctx)) }
+    var sort by remember { mutableStateOf(PickSort.load(ctx)) }
 
     // (the empty pointer input keeps touches on the page's bare parts from reaching the editor under it)
     Box(Modifier.fillMaxSize()) {
@@ -223,7 +260,7 @@ fun VideoPickerScreen(onImport: (List<Uri>) -> Unit, onFilesApp: () -> Unit, onC
             RoundIcon(Ic.Close, stringResource(R.string.videopicker17u_close)) { onClose() }
             Text(stringResource(R.string.videopicker17u_title), color = K.OnSurface, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.weight(1f))
             // Klipp Lab: how the cards are sorted (this list and the RAW tab), kept between visits
-            PickSortButton17u(sort) { sort = it; PickSort17u.save(ctx, it) }
+            PickSortButton(sort) { sort = it; PickSort.save(ctx, it) }
             PillButton(stringResource(R.string.videopicker17u_files_app), { onFilesApp() }, icon = Ic.Folder, filled = false, modifier = Modifier.padding(end = 8.dp).testTag("videoPicker:files"))
         }
         // Klipp Lab: with "select some" (Android 14+) only the chosen videos are listed; asking again opens the
@@ -238,7 +275,7 @@ fun VideoPickerScreen(onImport: (List<Uri>) -> Unit, onFilesApp: () -> Unit, onC
         var selectable: List<Uri> = emptyList()
         when {
             // Klipp Lab: one RAW tab - .rraw (Rawr), .mcraw (MotionCam), .CRAW (Cinematic RAW Studio) and DNG folders,
-            // from the sources added there (RawPanel17u)
+            // from the sources added there (RawPanel)
             folder == RAW_FOLDER -> {
                 LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     item { ToggleChip(all, false, { folder = null }) }
@@ -247,7 +284,7 @@ fun VideoPickerScreen(onImport: (List<Uri>) -> Unit, onFilesApp: () -> Unit, onC
                     item { ToggleChip("Log", false, { folder = LOG_FOLDER }) }
                 }
                 Spacer(Modifier.height(4.dp))
-                RawPanel17u(picked, sort, reload, onList = { rawShown = it }) { u -> haptics.tick(); picked = if (u in picked) picked - u else picked + u }
+                RawPanel(picked, sort, reload, { rawShown = it }) { u -> haptics.tick(); picked = if (u in picked) picked - u else picked + u }
                 selectable = rawShown
             }
             !access -> Column(Modifier.fillMaxWidth().weight(1f).padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -273,12 +310,12 @@ fun VideoPickerScreen(onImport: (List<Uri>) -> Unit, onFilesApp: () -> Unit, onC
                 val folders = (videos ?: list).groupingBy { it.folder }.eachCount().entries.sortedByDescending { it.value }.map { it.key }.filter { it.isNotEmpty() }
                 PickChips17u(all, folder, folders) { folder = it }
                 Spacer(Modifier.height(8.dp))
-                val shown = PickSort17u.videos(when (folder) {
+                val shown = (when (folder) {
                     null, PICS_FOLDER -> list
                     // (logChecked: read again as more are looked at)
                     LOG_FOLDER -> logChecked.let { list.filter { PickTags17u.cached(it.uri)?.anyLog == true } }
                     else -> list.filter { it.folder == folder }
-                }, sort)
+                }.let { sort.apply(it) })
                 if (folder == LOG_FOLDER) Text(
                     if (logChecked < list.size) "Looking for log video… $logChecked / ${list.size}"
                     else if (shown.isEmpty()) "No video says it was recorded in log (a clip exported by an app may not say)." else "${shown.size} log videos",
@@ -313,7 +350,7 @@ fun VideoPickerScreen(onImport: (List<Uri>) -> Unit, onFilesApp: () -> Unit, onC
         }
         // Klipp Lab: Select all adds every video shown that isn't picked yet - newest first shown, they go in oldest
         // first (the order they were shot); any other sort, in the order shown
-        val rest = selectable.filter { it !in picked }.let { if (sort == PickSort17u.NEWEST) it.reversed() else it }
+        val rest = selectable.filter { it !in picked }.let { if (sort == PickSort.NEWEST) it.reversed() else it }
         if (picked.isNotEmpty() || rest.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             if (picked.isNotEmpty()) {
                 RoundIcon(Ic.Delete, stringResource(R.string.videopicker17u_delete), tint = K.Error, modifier = Modifier.testTag("videoPicker:delete")) { askDelete = true }
@@ -349,7 +386,7 @@ fun VideoPickerScreen(onImport: (List<Uri>) -> Unit, onFilesApp: () -> Unit, onC
     LaunchedEffect(retry) { retry?.let { f -> retry = null; delete(f) } }
     regrant?.let { files ->
         val tree = PickDelete17u.treeOf(files.first())
-        PickRegrantDialog17u(tree?.let { RawSources17u.label(it) } ?: "", onCancel = { regrant = null }) {
+        PickRegrantDialog17u(tree?.let { RawSources.label(it) } ?: "", onCancel = { regrant = null }) {
             regrantPick.launch(tree?.let { PickDelete17u.startOf(it) })
         }
     }

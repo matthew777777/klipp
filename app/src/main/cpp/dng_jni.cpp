@@ -1,14 +1,16 @@
-// Klipp Lab: DNG frames for the GPU develop (engine/DngSeq17u.kt, McrawConvert) – a folder of DNGs (PhotonCamera's raw
-// video, CinemaDNG) or a single DNG. Reads the DNG itself (Adobe's DNG specification 1.6, a TIFF): the raw image's IFD
-// (in IFD 0 or a SubIFD), its strips or tiles, 8 to 16 bits a sample packed most significant bit first, uncompressed
-// (lossless JPEG and Linear DNG are not handled yet), and the metadata the develop needs, given as JSON with MotionCam's
-// keys (blackLevel, sensorArrangment, colorMatrix1, asShotNeutral, lensShadingMap…), so the same develop reads both.
+// DNG frames for the GPU develop (engine/DngSeq.kt, McrawConvert) – a folder of DNGs (PhotonCamera's raw video,
+// CinemaDNG) or a single DNG. Reads the DNG itself (Adobe's DNG specification 1.6, a TIFF): the raw image's IFD (in IFD 0
+// or a SubIFD), its strips or tiles – uncompressed (8 to 16 bits a sample packed most significant bit first) or lossless
+// JPEG (compression 7, as CinemaDNG cameras write it; TinyDNG's LJ92 decoder) – and the metadata the develop needs, given
+// as JSON with MotionCam's keys (blackLevel, sensorArrangment, colorMatrix1, asShotNeutral, lensShadingMap…), so the same
+// develop reads both. Linear DNG (already demosaiced) is not handled.
 // The lens shading comes from the GainMap opcodes (OpcodeList1-3), one map per position of the 2×2 colour pattern.
 #include <jni.h>
 
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <climits>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -19,6 +21,8 @@
 #include <string>
 #include <vector>
 
+#include "tiny_dng_ljpeg92_v2.h"
+
 namespace {
 
 // The whole file read in one go (pread in large blocks): through Android's storage layer that is much faster than
@@ -27,7 +31,7 @@ struct Map {
     std::vector<uint8_t> buf;
     const uint8_t* p = nullptr;
     size_t n = 0;
-    // Klipp Lab: [at] / [len] - a DNG stored (uncompressed) inside a bigger file: PhotonCamera's ZIP container
+    // [at] / [len]: a DNG stored (uncompressed) inside a bigger file – PhotonCamera's ZIP container
     explicit Map(int fd, int64_t at = 0, int64_t len = -1) {
         struct stat st {};
         if (fstat(fd, &st) != 0 || st.st_size <= 8) throw std::runtime_error("DNG: cannot read the file");
@@ -161,9 +165,9 @@ struct Dng {
         compression = uint32_t(t.num1(raw, 259, 1));
         photometric = uint32_t(t.num1(raw, 262, 0));
         if (photometric == 34892) throw std::runtime_error("Linear DNG (already demosaiced, e.g. ProRAW) is not supported yet");
-        if (compression != 1) throw std::runtime_error("DNG compression " + std::to_string(compression) + " is not supported yet (uncompressed only)");
+        if (compression != 1 && compression != 7) throw std::runtime_error("DNG compression " + std::to_string(compression) + " is not supported (uncompressed and lossless JPEG only)");
         if (spp != 1 || bits < 8 || bits > 16) throw std::runtime_error("DNG: unsupported sample layout");
-        if (width == 0 || height == 0) throw std::runtime_error("DNG: no image size");
+        if (width == 0 || height == 0 || width > 16384 || height > 16384) throw std::runtime_error("DNG: no usable image size");
         const auto rep = t.nums(raw, 33421);
         const auto pat = t.nums(raw, 33422);
         if (rep.size() == 2 && rep[0] == 2 && rep[1] == 2 && pat.size() == 4) {
@@ -286,9 +290,25 @@ struct Dng {
         return s + "}";
     }
 
+    // one lossless JPEG stream (a strip or a tile) of [cols] × [rows] samples into [out] (rows of [cols]); its
+    // components side by side make a row (CinemaDNG: two half-width components)
+    static void lj92(const uint8_t* src, size_t len, uint16_t* out, uint32_t cols, uint32_t rows) {
+        if (len > size_t(INT32_MAX)) throw std::runtime_error("DNG: tile too large");
+        tdng_lj92 lj = nullptr;
+        int w2 = 0, h2 = 0, bd = 0, comps = 0;
+        if (tdng_lj92_open(&lj, src, int(len), &w2, &h2, &bd, &comps) != 0) throw std::runtime_error("DNG: lossless JPEG data unreadable");
+        const bool ok = w2 > 0 && comps > 0 && uint64_t(w2) * uint64_t(comps) == cols && uint32_t(h2) == rows &&
+                        tdng_lj92_decode(lj, out, int(cols), 0, nullptr, 0) == 0;
+        tdng_lj92_close(lj);
+        if (!ok) throw std::runtime_error("DNG: lossless JPEG data doesn't match the picture");
+    }
+
+    void decodeLj92(uint16_t* dst, bool tiled) const;
+
     // the raw samples as 16-bit, width × height, into [dst]
     void decode(uint16_t* dst) const {
         const bool tiled = raw.count(324) && raw.count(322);
+        if (compression == 7) { decodeLj92(dst, tiled); return; }
         const size_t rowBytes = (size_t(width) * bits + 7) / 8;
         auto unpackRow = [&](const uint8_t* src, size_t srcAvail, uint16_t* out, uint32_t n) {
             if (bits == 16) {
@@ -373,6 +393,42 @@ struct Dng {
     }
 };
 
+void Dng::decodeLj92(uint16_t* dst, bool tiled) const {
+    if (!tiled) {
+        // strips: each one whole rows of the picture
+        const auto offs = t.nums(raw, 273), lens = t.nums(raw, 279);
+        if (offs.empty() || offs.size() != lens.size()) throw std::runtime_error("DNG: no image data");
+        const uint32_t rps = std::min(uint32_t(t.num1(raw, 278, height)), height);
+        if (rps == 0) throw std::runtime_error("DNG: bad strips");
+        uint32_t y = 0;
+        for (size_t s = 0; s < offs.size() && y < height; ++s) {
+            const size_t o = size_t(offs[s]), l = size_t(lens[s]);
+            if (o > map.n || l > map.n - o) throw std::runtime_error("DNG: truncated image data");
+            const uint32_t rows = std::min(rps, height - y);
+            lj92(map.p + o, l, dst + size_t(y) * width, width, rows);
+            y += rows;
+        }
+        if (y < height) throw std::runtime_error("DNG: image data shorter than the picture");
+        return;
+    }
+    // tiles: each decoded whole (an edge tile goes past the picture), its part inside the picture copied
+    const uint32_t tw = uint32_t(t.num1(raw, 322, 0)), th = uint32_t(t.num1(raw, 323, 0));
+    const auto offs = t.nums(raw, 324), lens = t.nums(raw, 325);
+    if (!tw || !th || tw > 65536 || th > 65536) throw std::runtime_error("DNG: bad tiles");
+    const uint32_t across = (width + tw - 1) / tw, down = (height + th - 1) / th;
+    if (offs.size() < size_t(across) * down || lens.size() != offs.size()) throw std::runtime_error("DNG: missing tiles");
+    std::vector<uint16_t> tile(size_t(tw) * th);
+    for (uint32_t ty = 0; ty < down; ++ty) for (uint32_t tx = 0; tx < across; ++tx) {
+        const size_t k = size_t(ty) * across + tx;
+        const size_t o = size_t(offs[k]), l = size_t(lens[k]);
+        if (o > map.n || l > map.n - o) throw std::runtime_error("DNG: truncated tile");
+        lj92(map.p + o, l, tile.data(), tw, th);
+        const uint32_t x0 = tx * tw, n = std::min(tw, width - x0);
+        for (uint32_t r = 0; r < th && ty * th + r < height; ++r)
+            std::memcpy(dst + size_t(ty * th + r) * width + x0, tile.data() + size_t(r) * tw, size_t(n) * 2);
+    }
+}
+
 void fail(JNIEnv* env, const std::exception& e) {
     if (env->ExceptionCheck()) return;
     jclass c = env->FindClass("java/lang/IllegalStateException");
@@ -384,13 +440,13 @@ void fail(JNIEnv* env, const std::exception& e) {
 // The file's raw image and colour data as JSON (width, height, bits, blackLevel, whiteLevel, sensorArrangment, the
 // matrices, asShotNeutral, frameRate, baselineExposure); throws with the reason when it can't be developed.
 extern "C" JNIEXPORT jstring JNICALL
-Java_se_gendut_klipp_engine_DngSeq17u_nativeInfo(JNIEnv* env, jclass, jint fd) {
+Java_se_gendut_klipp_engine_DngSeq_nativeInfo(JNIEnv* env, jclass, jint fd) {
     try { Dng d(fd); return env->NewStringUTF(d.info().c_str()); } catch (const std::exception& e) { fail(env, e); return nullptr; }
 }
 
 // The raw samples (16-bit, width × height) into [out]; returns the frame's metadata as JSON (MotionCam's keys).
 extern "C" JNIEXPORT jstring JNICALL
-Java_se_gendut_klipp_engine_DngSeq17u_nativeDecodeTo(JNIEnv* env, jclass, jint fd, jobject out) {
+Java_se_gendut_klipp_engine_DngSeq_nativeDecodeTo(JNIEnv* env, jclass, jint fd, jobject out) {
     try {
         Dng d(fd);
         auto* dst = static_cast<uint16_t*>(env->GetDirectBufferAddress(out));
@@ -400,14 +456,14 @@ Java_se_gendut_klipp_engine_DngSeq17u_nativeDecodeTo(JNIEnv* env, jclass, jint f
     } catch (const std::exception& e) { fail(env, e); return nullptr; }
 }
 
-// Klipp Lab: the same, for a DNG stored at [at] (length [len]) inside a ZIP
+// The same, for a DNG stored at [at] (length [len]) inside a ZIP
 extern "C" JNIEXPORT jstring JNICALL
-Java_se_gendut_klipp_engine_DngSeq17u_nativeInfoAt(JNIEnv* env, jclass, jint fd, jlong at, jlong len) {
+Java_se_gendut_klipp_engine_DngSeq_nativeInfoAt(JNIEnv* env, jclass, jint fd, jlong at, jlong len) {
     try { Dng d(fd, at, len); return env->NewStringUTF(d.info().c_str()); } catch (const std::exception& e) { fail(env, e); return nullptr; }
 }
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_se_gendut_klipp_engine_DngSeq17u_nativeDecodeToAt(JNIEnv* env, jclass, jint fd, jlong at, jlong len, jobject out) {
+Java_se_gendut_klipp_engine_DngSeq_nativeDecodeToAt(JNIEnv* env, jclass, jint fd, jlong at, jlong len, jobject out) {
     try {
         Dng d(fd, at, len);
         auto* dst = static_cast<uint16_t*>(env->GetDirectBufferAddress(out));

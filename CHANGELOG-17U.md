@@ -9,6 +9,30 @@ The fork's priority: log video, above all from George's camera mods for the Xiao
 other log profiles, HLG out); their Dolby Vision video next. All while staying a general video editor for any phone
 and any footage.
 
+## 0.23.0-alpha.10-17u.1
+
+Based on Klipp 0.23.0-alpha.10 - alpha.8, alpha.9 and alpha.10 merged (see Klipp's changelog: among them Dolby
+Vision 8.4 export, the RAW tab with Rawr's .rraw and DNG folders, cuts to the frame, Copy / Paste of clips, any
+speed, and alpha.10's code review fixes). Everything below was tested on a Xiaomi 17 Ultra.
+
+- RAW video: the RAW tab and its develop are now Klipp's own (Flabbjaxaren built them after Klipp Lab's), with
+  Klipp Lab's extras kept: the Rotation choice for selected clips, white balance put into the develop, and a pasted
+  grade carrying the develop's EI to other RAW clips.
+- Every RAW clip (.mcraw, .rraw, .CRAW, DNG) starts with an OpenDRT node from the log it's developed into.
+- Develop at EI: a picked EI shows at once as a preview; "Preview only - tap Develop to put it into the file" and a
+  filled Develop button say it isn't in the file yet, and the pick stays when the panel is opened again.
+- Rawr .rraw: the lens shading map newer Rawr 17U builds write into the file is applied in the develop - the corners
+  now match the same take's DNG (corner / centre 85 / 79 % against the DNG's 87 / 80 %). Files without a map develop
+  as before.
+- Apple Log 2 as an input (the Apple Log curve on Apple Wide Gamut). Found by Apple's own tag
+  (com.apple.proapps.customgamma), which MotionCam's Apple Log 2 export writes too: an APPLE LOG 2 tag on the import
+  card, and the EI curve and a new OpenDRT start from it. Tested with a MotionCam export, not yet with an iPhone clip.
+- MotionCam log exports: MotionCam names the curve and gamut only in the file's name (the colour tags say BT.2020
+  for all). Klipp Lab reads it on files MotionCam made - V-Log / V-Gamut, LogC3 / ARRI Wide Gamut 3, DaVinci
+  Intermediate / DaVinci Wide Gamut, ACEScct / ACES AP1, S-Log3 / S-Gamut3.Cine and Apple Log 2: a tag on the import
+  card (V-LOG, LOGC3, DAVINCI, ACESCCT…), and the EI curve and a new OpenDRT start from it. Export each curve with its
+  own gamut: other mixes, and Canon Log 3, Samsung Log, Cineon and F-Log, have no input in Klipp.
+
 ## 0.23.0-alpha.7-17u.3
 
 Based on Klipp 0.23.0-alpha.7. Everything below was tested on a Xiaomi 17 Ultra.

@@ -18,7 +18,7 @@ interface EncoderInfo {
     fun tenBit(mime: String): Support
     /** HDR (HLG/PQ, 10-bit HEVC). */
     val hdr: Support
-    /** Klipp Lab: Dolby Vision 8.4 (HLG base). */
+    /** Dolby Vision 8.4 (an HLG base layer). */
     val dolbyVision: Support get() = Support.NO
 }
 
@@ -61,6 +61,8 @@ object PhoneEncoders : EncoderInfo {
  * same settings differently.
  *
  * - HDR is kept only with HDR sources, an HDR encoder and nothing graded (grading is done in SDR); then HEVC.
+ * - Dolby Vision (8.4) is either HDR file – HLG from the grade or the clips' own HDR – given to the phone's Dolby Vision
+ *   encoder; a phone without one makes the same file as plain HEVC HLG and says so.
  * - 10-bit SDR (chosen, or Auto with 10-bit sources) is encoded with the chosen codec if it has Main10, otherwise HEVC,
  *   otherwise AV1; with none of them the file is 8-bit.
  * - A size the chosen codec can't make: another codec that can (8-bit SDR only). If no codec can, the export is refused.
@@ -103,7 +105,7 @@ data class ExportPlan(
         HDR_GRADED,
         /** HLG from OpenDRT wanted, but not every graded clip ends in OpenDRT (or the phone can't encode HDR): SDR. */
         HLG_NOT_READY,
-        /** Klipp Lab: Dolby Vision wanted, the phone has no Dolby Vision encoder: HLG (HEVC). */
+        /** Dolby Vision wanted, the phone has no Dolby Vision encoder: the HDR file is plain HEVC. */
         DV_NONE,
     }
 
@@ -127,9 +129,7 @@ data class ExportPlan(
             // HLG from the grades' OpenDRT: HEVC Main10, BT.2020 / HLG
             if (s.hlg) {
                 if (hlgReady && caps.hdr != Support.NO) {
-                    // Klipp Lab: Dolby Vision 8.4 = the same HLG, encoded by the Dolby Vision encoder
-                    val dv = s.dolby && caps.dolbyVision == Support.YES
-                    if (s.dolby && !dv) warnings += Issue(Kind.DV_NONE)
+                    val dv = dolbyVision(s, caps, warnings)
                     val st = s.copy(hdr = false, dolby = dv, codec = if (dv) MimeTypes.VIDEO_DOLBY_VISION else MimeTypes.VIDEO_H265, bitDepth = 10)
                     if (caps.size(st.codec, w, h) == Support.NO) errors += Issue(Kind.SIZE_NONE, st.codec)
                     return ExportPlan(st, w, h, fps, tenBit = true, hdr = false, errors, warnings, hlg = true)
@@ -146,10 +146,9 @@ data class ExportPlan(
                 }
             }
             if (hdr) {
-                // Klipp Lab: Dolby Vision from the clips' own HDR (a Dolby Vision 8.4 clip's HLG base, edited) – the
-                // encoder makes new dynamic metadata from the exported frames
-                val dv = s.dolby && caps.dolbyVision == Support.YES
-                if (s.dolby && !dv) warnings += Issue(Kind.DV_NONE)
+                // the clips' own HDR (e.g. a Dolby Vision recording's HLG base, cut) – as Dolby Vision the encoder makes
+                // new dynamic metadata from the exported frames
+                val dv = dolbyVision(s, caps, warnings)
                 val st = s.copy(hlg = false, dolby = dv, codec = if (dv) MimeTypes.VIDEO_DOLBY_VISION else MimeTypes.VIDEO_H265)
                 if (caps.size(st.codec, w, h) == Support.NO) errors += Issue(Kind.SIZE_NONE, st.codec)
                 return ExportPlan(st, w, h, fps, tenBit = false, hdr = true, errors, warnings)
@@ -159,7 +158,7 @@ data class ExportPlan(
             val wantTen = s.bitDepth == 10 || (s.bitDepth == 0 && anyTenBit == true)
             val tenCodec = if (wantTen) tenBitCodec(s.codec, caps) else null
             if (wantTen && tenCodec == null) warnings += Issue(Kind.TEN_BIT_NONE)
-            var st = s.copy(hdr = false, hlg = false, codec = tenCodec ?: s.codec)
+            var st = s.copy(hdr = false, hlg = false, dolby = false, codec = tenCodec ?: s.codec)
             val tenBit = tenCodec != null
 
             // the size
@@ -178,6 +177,14 @@ data class ExportPlan(
             }
             if (errors.isEmpty() && caps.rate(st.codec, w, h, fps) == Support.NO) warnings += Issue(Kind.RATE_UNLISTED, st.codec)
             return ExportPlan(st, w, h, fps, tenBit, hdr = false, errors, warnings)
+        }
+
+        /** Dolby Vision for an HDR file: wanted and the phone has the encoder (wanted without one: [Kind.DV_NONE]). */
+        private fun dolbyVision(s: ExportSettings, caps: EncoderInfo, warnings: MutableList<Issue>): Boolean {
+            if (!s.dolby) return false
+            if (caps.dolbyVision == Support.YES) return true
+            warnings += Issue(Kind.DV_NONE)
+            return false
         }
 
         /** The codec for 10-bit SDR: [preferred] if it has Main10, otherwise HEVC, otherwise AV1 ("can't tell" counts). */

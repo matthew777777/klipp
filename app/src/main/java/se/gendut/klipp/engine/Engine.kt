@@ -23,6 +23,23 @@ object FrameTime {
         return if (kotlin.math.abs(f - Math.round(f)) < 1e-3) Math.round(f) to 1L else Math.round(f * 1000) to 1000L
     }
 
+    /**
+     * A source mark (In/Out in a clip's file) at [sec], in ticks: on the file's own frames ([mediaFps]; a sound file,
+     * with none, on the project's). They went on the project's frames – a 60 fps clip in a 25 fps project lost its
+     * marks by up to half a project frame (1/60 s became 0, 2/60 and 3/60 both 0.04 s).
+     */
+    fun markTicks(sec: Double, mediaFps: Double?, projectFps: Double): Long = ticks(sec, mediaFps?.takeIf { it.isFinite() && it >= 1.0 } ?: projectFps)
+
+    /**
+     * The source marks that give a timeline clip back in the source monitor ("Open in Source"): In its source in, Out
+     * its last frame – the engine counts Out as including that frame, one of the file's frames ([mediaFps]) long. It was
+     * counted a project frame long, so a 60 fps clip in a 25 fps project came back a project frame short.
+     */
+    fun copyMarks(sourceIn: Double, duration: Double, speed: Double, mediaFps: Double?, projectFps: Double): Pair<Double, Double> {
+        val frame = 1.0 / (mediaFps?.takeIf { it.isFinite() && it >= 1.0 } ?: projectFps.coerceAtLeast(1.0))
+        return sourceIn to (sourceIn + duration * kotlin.math.abs(speed) - frame).coerceAtLeast(sourceIn)
+    }
+
     /** Nearest whole frame to [sec] at [fps], in ticks (exactly the engine's frame boundary). */
     fun ticks(sec: Double, fps: Double): Long {
         val (n, d) = rate(fps)
@@ -589,5 +606,78 @@ data class Snapshot(
                 editSerial = o.optLong("editSerial"),
             )
         }
+    }
+}
+
+/** A typing session's saves (a caption's text, a title's): one undo step together. */
+object TypingSteps {
+    /**
+     * Whether a save from [session] for [id] replaces the step its previous save made ([last]: session, id, that step) –
+     * only while that step is still the latest one ([latest]): something done in between keeps both.
+     */
+    fun replaces(last: Triple<Any, Long, Long>?, session: Any?, id: Long, latest: Long?): Boolean =
+        session != null && last != null && last.first === session && last.second == id && latest == last.third
+}
+
+/** One parameter write of a property change ([PropWrites]). */
+data class PropWrite(val effect: String, val param: String, val value: Any)
+
+/**
+ * The writes a property change makes on clip [c] (as it is at the playhead) in a frame [w]×[h]: only the values that
+ * change. A move in the viewer sent the unchanged scale and rotation as well – each a step of its own, and on an
+ * animated one a keyframe at the playhead – so one gesture took three Undos.
+ */
+object PropWrites {
+    fun of(c: ClipSnap, w: Int, h: Int, x: Float?, y: Float?, scale: Float?, rotation: Float?, opacity: Float?, levelDb: Float?): List<PropWrite> {
+        val out = ArrayList<PropWrite>()
+        fun differs(a: Double, b: Double, eps: Double) = kotlin.math.abs(a - b) > eps
+        if (x != null || y != null) {
+            val cx = c.x ?: (w / 2.0)
+            val cy = c.y ?: (h / 2.0)
+            val px = x?.toDouble() ?: cx
+            val py = y?.toDouble() ?: cy
+            if (differs(px, cx, 0.01) || differs(py, cy, 0.01)) out += PropWrite("motion", "position", org.json.JSONArray().put(px).put(py))
+        }
+        scale?.toDouble()?.takeIf { differs(it, c.scale, 1e-3) }?.let { out += PropWrite("motion", "scale", it) }
+        rotation?.toDouble()?.takeIf { differs(it, c.rotation, 1e-3) }?.let { out += PropWrite("motion", "rotation", it) }
+        opacity?.toDouble()?.coerceIn(0.0, 100.0)?.takeIf { differs(it, c.opacity, 1e-3) }?.let { out += PropWrite("opacity", "opacity", it) }
+        levelDb?.toDouble()?.coerceIn(-60.0, 15.0)?.takeIf { differs(it, c.levelDb, 1e-3) }?.let { out += PropWrite("volume", "level", it) }
+        return out
+    }
+}
+
+/** Zoom in / Zoom out ([ProjectController.applyZoomPreset]): a scale curve from the clip's own scale to 115 % of it. */
+object ZoomPreset {
+    const val FACTOR = 1.15
+
+    /**
+     * The clip's own scale under a scale curve of [keys] (values in time order), or its fixed [static] one. A zoom's
+     * curve (two keys a [FACTOR] apart, either way round) stands on its smaller value; any other curve on its first key.
+     * It took the first key, and Zoom out's first key is the larger one: choosing Zoom out again grew the picture each
+     * time (115 → 132 → 152 %).
+     */
+    fun base(keys: List<Double>, static: Double): Double {
+        if (keys.size == 2) {
+            val (lo, hi) = minOf(keys[0], keys[1]) to maxOf(keys[0], keys[1])
+            if (lo > 0 && kotlin.math.abs(hi / lo - FACTOR) < 1e-6) return lo
+        }
+        return keys.firstOrNull() ?: static
+    }
+
+    /** The curve's two keys (start, end) for [base]. */
+    fun keys(base: Double, zoomIn: Boolean): Pair<Double, Double> = if (zoomIn) base to base * FACTOR else base * FACTOR to base
+}
+
+/**
+ * Pictures' sizes, read once per file: keyed by the file's address. They were keyed by the project's media item id, and
+ * a new project starts its ids at 1 again (an Undo can reuse one too) – a portrait clip took a landscape clip's size from
+ * the project before and was filled to over 300 %; a relinked or newly developed file kept its old size.
+ */
+class PictureSizes(private val load: (android.net.Uri) -> Pair<Int, Int>?) {
+    private val sizes = java.util.concurrent.ConcurrentHashMap<String, Pair<Int, Int>>()
+    fun of(uri: android.net.Uri?): Pair<Int, Int>? {
+        uri ?: return null
+        val k = uri.toString()
+        return sizes[k] ?: load(uri)?.also { sizes[k] = it }
     }
 }

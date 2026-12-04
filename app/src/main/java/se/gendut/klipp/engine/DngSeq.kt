@@ -15,15 +15,15 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Klipp Lab: a folder of DNGs as a RAW video – PhotonCamera's raw video ("DNG (folder)": the frames RAW_00001.dng … in
- * a hidden .dng folder, the sound beside it as RAW_MIC.flac) and CinemaDNG folders. Each frame is read by the app's own
- * DNG reader (src/main/cpp/dng17u_jni.cpp) and developed on the GPU like MotionCam RAW (McrawConvert): levels, white
+ * A folder of DNGs as a RAW video – PhotonCamera's raw video ("DNG (folder)": the frames RAW_00001.dng … in a hidden
+ * .dng folder, the sound beside it as RAW_MIC.flac; or its ZIP container, the frames in dng.zip) and CinemaDNG folders
+ * (uncompressed or lossless JPEG). Each frame is read by the app's own DNG reader (src/main/cpp/dng_jni.cpp) and developed on the GPU like MotionCam RAW (McrawConvert): levels, white
  * balance, the file's lens shading maps, demosaic, colour, log curve. The frames are taken in the order of the number
  * in their names; a number that is missing (a frame the camera dropped) repeats the frame before it, so the clip keeps
  * its length and its sound stays in sync. The rate is the files' FrameRate tag (30 when they have none).
  */
-internal object DngSeq17u : RawLib {
-    private val loadError: Throwable? = runCatching { System.loadLibrary("klipp_dng") }.exceptionOrNull()
+internal object DngSeq : RawLib {
+    private val loadError: Throwable? = runCatching { System.loadLibrary("klipp_raw") }.exceptionOrNull()
     override val available get() = loadError == null
 
     @JvmStatic private external fun nativeInfo(fd: Int): String?
@@ -31,7 +31,7 @@ internal object DngSeq17u : RawLib {
     @JvmStatic private external fun nativeInfoAt(fd: Int, at: Long, len: Long): String?
     @JvmStatic private external fun nativeDecodeToAt(fd: Int, at: Long, len: Long, out: ByteBuffer): String?
 
-    /** A frame: a DNG file, or (Klipp Lab) a DNG stored uncompressed in a ZIP - [at] / [len] within [uri]. */
+    /** A frame: a DNG file, or a DNG stored uncompressed in a ZIP – [at] / [len] within [uri]. */
     class Frame(val uri: Uri, val at: Long = 0, val len: Long = -1) {
         fun info(ctx: Context): String? = ctx.contentResolver.openFileDescriptor(uri, "r")?.use { if (len < 0) nativeInfo(it.fd) else nativeInfoAt(it.fd, at, len) }
         fun decodeTo(ctx: Context, out: ByteBuffer): String? =
@@ -67,7 +67,7 @@ internal object DngSeq17u : RawLib {
     private class ZipDng(val name: String, val at: Long, val len: Long)
 
     /**
-     * Klipp Lab: the DNGs in a ZIP and where each one's bytes lie, read from the ZIP's central directory (ZIP64 too) and
+     * The DNGs in a ZIP and where each one's bytes lie, read from the ZIP's central directory (ZIP64 too) and
      * each entry's local header. Only stored (uncompressed) entries can be read in place; null when there are none, or
      * when any DNG in it is compressed.
      */
@@ -140,27 +140,34 @@ internal object DngSeq17u : RawLib {
         val top = children(ctx, dir)
         val dngDir = top.firstOrNull { it.dir && it.name.equals(".dng", true) }
         val loose = (if (dngDir != null) children(ctx, dngDir.uri) else top).filter { !it.dir && it.name.endsWith(".dng", true) }
-        // Klipp Lab: PhotonCamera's "ZIP" container - the frames stored (uncompressed) in dng.zip beside the sound
+        // PhotonCamera's "ZIP" container: the frames stored (uncompressed) in dng.zip beside the sound
         val zip = if (loose.isNotEmpty()) null else top.firstOrNull { !it.dir && it.name.endsWith(".zip", true) }?.let { z -> zipDngs(ctx, z.uri)?.let { z to it } }
         val files: List<Child> = loose.ifEmpty { zip?.second?.map { Child(zip.first.uri, it.name, false, it.len) }.orEmpty() }
         val where: Map<String, Frame> = zip?.second?.associate { it.name to Frame(zip.first.uri, it.at, it.len) }.orEmpty()
         fun frameOf(f: Child) = where[f.name] ?: Frame(f.uri)
         if (files.isEmpty()) return null
         val sound = top.firstOrNull { !it.dir && it.name.substringAfterLast('.').lowercase() in setOf("flac", "wav", "m4a", "aac", "mp3", "ogg") }?.uri
+        val order = frameOrder(files.map { it.name })
+        val frames = order.map { frameOf(files[it]) }
+        return Contents(frames, sound, files.size, frames.size - files.size, files.sumOf { it.size })
+    }
+
+    /**
+     * The frames' order, as indices into [names]: by the number at the end of each name; a number that is missing (a
+     * frame the camera dropped) repeats the frame before it – at most a second's worth, a bigger gap is another take –
+     * so the clip keeps its length and its sound stays in sync. Names without numbers: by name.
+     */
+    fun frameOrder(names: List<String>): List<Int> {
         fun num(n: String) = Regex("(\\d+)(?!.*\\d)").find(n.substringBeforeLast('.'))?.value?.toLongOrNull()
-        val numbered = files.mapNotNull { f -> num(f.name)?.let { it to f } }
-        val frames = ArrayList<Frame>()
-        var missing = 0
-        if (numbered.size == files.size) {
-            val sorted = numbered.sortedBy { it.first }
-            var prev: Long? = null
-            for ((n, f) in sorted) {
-                // a dropped frame repeats the one before it (at most a second's worth: a big gap is a different take)
-                if (prev != null && n > prev + 1 && n - prev <= 60) repeat((n - prev - 1).toInt()) { frames += frames.last(); missing++ }
-                frames += frameOf(f); prev = n
-            }
-        } else files.sortedBy { it.name }.forEach { frames += frameOf(it) }
-        return Contents(frames, sound, files.size, missing, files.sumOf { it.size })
+        val numbered = names.indices.mapNotNull { i -> num(names[i])?.let { it to i } }
+        if (numbered.size != names.size) return names.indices.sortedBy { names[it] }
+        val out = ArrayList<Int>()
+        var prev: Long? = null
+        for ((n, i) in numbered.sortedBy { it.first }) {
+            if (prev != null && n > prev + 1 && n - prev <= 60) repeat((n - prev - 1).toInt()) { out += out.last() }
+            out += i; prev = n
+        }
+        return out
     }
 
     /** Opens the folder [dir] as a clip; 0 when it can't be read (no DNGs, or a DNG this reader can't develop). */
@@ -186,15 +193,15 @@ internal object DngSeq17u : RawLib {
         return h
     }
 
-    override fun open(fd: Int): Long = 0  // a folder is opened with [openSeq]
-    override fun close(h: Long) { open.remove(h) }
+    override val heavyFrames get() = true
+    override fun openSource(ctx: Context, uri: Uri): RawSource? = openSeq(ctx, uri).takeIf { it != 0L }?.let { h -> RawSource(h) { close(h) } }
+    private fun close(h: Long) { open.remove(h) }
     override fun info(h: Long): String = open[h]?.info ?: error("DNG folder not open")
     override fun decodeTo(h: Long, index: Int, out: ByteBuffer): String? {
         val s = open[h] ?: return null
         val f = s.frames.getOrNull(index) ?: return null
         return runCatching { f.decodeTo(s.ctx, out) }.getOrNull()
     }
-    override fun emptyBottomRows(h: Long, limit: Int) = 0
 
     /** The sound file's rate and channels; (0, 0) when it has no sound track. */
     private fun soundFormat(ctx: Context, uri: Uri): Pair<Int, Int> = runCatching {
@@ -263,7 +270,8 @@ internal object DngSeq17u : RawLib {
     }
 
     /** A picker card's preview (the middle frame, each 2×2 block one pixel, white balance and a plain gamma) and what the clip is. */
-    fun thumb(ctx: Context, dir: Uri): Mcraw.Thumb? {
+    override fun thumb(ctx: Context, uri: Uri): Mcraw.Thumb? {
+        val dir = uri
         val h = openSeq(ctx, dir)
         if (h == 0L) return null
         try {

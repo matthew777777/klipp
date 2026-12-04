@@ -200,14 +200,17 @@ object McpBridge {
     private val MODE_NAMES = listOf("edit", "color", "audio")
 
     private val TOOLS: List<Tool> by lazy { listOf(
-        Tool("app_state", "Version, mode (edit/color/audio/text), playhead and playing, the selection, whether Properties is open.") {
+        Tool("app_state", "Version, mode (edit/color/audio/text), playhead and playing, the selection, whether Properties is open; " +
+            "while an edge is dragged, the trim monitor's frame (trim: item, sec, ending, pair).") {
             val s = st()
             val o = onMain {
+                fun tv(v: TrimView) = JSONObject().put("item", v.item).put("sec", v.sec).put("ending", v.ending)
                 JSONObject().put("version", BuildConfigShim.version)
                     .put("mode", MODE_NAMES.getOrNull(ui?.page?.value?.let { kotlin.math.round(it).toInt() } ?: 0))
                     .put("playhead", s.playhead.toDouble()).put("playing", s.playing)
                     .put("selected", s.selected).put("multi", JSONArray(s.multi.toList())).put("inspecting", s.inspecting)
                     .put("projectEnd", s.projectEnd.toDouble())
+                    .put("trim", s.trimView?.let { v -> tv(v).put("pair", v.pair?.let(::tv) ?: JSONObject.NULL) } ?: JSONObject.NULL)
             }
             texts(o.toString(2))
         },
@@ -300,8 +303,17 @@ object McpBridge {
             runBlocking(Dispatchers.Main) { page.snapTo(i.toFloat()) }
             texts("mode ${MODE_NAMES[i]}")
         },
-        Tool("select", "Select a clip by id (null clears the selection); inspect=true opens its Properties.",
-            JSONObject().put("clip", prop("number", "clip id")).put("inspect", prop("boolean", ""))) { a ->
+        Tool("select", "Select a clip by id (null clears the selection); inspect=true opens its Properties. clips and/or captions " +
+                "(id lists) select a group instead, as the selection box does.",
+            JSONObject().put("clip", prop("number", "clip id")).put("inspect", prop("boolean", ""))
+                .put("clips", JSONObject().put("type", "array").put("items", prop("number", "clip id")))
+                .put("captions", JSONObject().put("type", "array").put("items", prop("number", "caption id")))) { a ->
+            if (a.has("clips") || a.has("captions")) {
+                fun ids(k: String) = a.optJSONArray(k)?.let { arr -> (0 until arr.length()).map { arr.getLong(it) }.toSet() }.orEmpty()
+                val clips = ids("clips"); val caps = ids("captions")
+                onMain { st().lassoSelectAll(clips, caps, add = false) }
+                return@Tool texts("selected clips $clips, captions $caps")
+            }
             val id = if (a.isNull("clip")) null else a.optLong("clip")
             onMain { st().selected = id; if (id == null) st().multi = emptySet(); st().inspecting = id != null && a.optBoolean("inspect") }
             texts("selected $id")
@@ -391,6 +403,12 @@ object McpBridge {
             }
         },
         Tool("logs", "The app's recent event trail (the same as in crash reports).") { texts(CrashReport.trail().joinToString("\n")) },
+        Tool("speech_raw", "Measuring a speech model's word-edge offsets: on = word transcripts hold each word's raw DTW times (10 ms) with " +
+                "its first/last token's length in the last digit, not word edges – transcribe test recordings, read them, and turn it off again.",
+            JSONObject().put("on", prop("boolean", "raw DTW times in word transcripts"))) { a ->
+            if (a.has("on")) se.gendut.klipp.engine.Whisper.rawDtw = a.optBoolean("on")
+            texts("raw DTW: ${se.gendut.klipp.engine.Whisper.rawDtw}")
+        },
         Tool("threads", "The app's threads and where each one is (stack traces), for a hang: name = part of the thread's name to show only those.",
             JSONObject().put("name", prop("string", "part of a thread name (optional)"))) { a ->
             val want = a.optString("name")
@@ -407,7 +425,7 @@ object McpBridge {
                 val ctx = activity ?: error("no activity")
                 @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
                 kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.Main) {
-                    importMcraw17u(ctx, uris, onEach = { c.import(it, keepOrder = true) }) { msg -> CrashReport.note("bridge import: $msg") }
+                    importMcraw(ctx, uris, onEach = { c.import(it, keepOrder = true) }) { msg -> CrashReport.note("bridge import: $msg") }
                 }
                 texts("importing ${uris.size} files (MotionCam developed first; see mcraw_log.txt)")
             } else {

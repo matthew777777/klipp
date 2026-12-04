@@ -558,7 +558,7 @@ private fun AccentTones() {
 private fun StorageSummary(ctx: android.content.Context) {
     var use by remember { mutableStateOf<se.gendut.klipp.engine.StorageUse.Use?>(null) }
     androidx.compose.runtime.LaunchedEffect(se.gendut.klipp.engine.Proxies.revision, se.gendut.klipp.engine.NodeCache.revision,
-        se.gendut.klipp.engine.RenderCache.revision, se.gendut.klipp.engine.HoldVideos.revision, se.gendut.klipp.engine.McrawStore17u.revision) {
+        se.gendut.klipp.engine.RenderCache.revision, se.gendut.klipp.engine.HoldVideos.revision, se.gendut.klipp.engine.McrawStore.revision) {
         // (the MotionCam develops count in the total; their own row below says how much)
         use = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { se.gendut.klipp.engine.StorageUse.use(ctx) }
     }
@@ -589,8 +589,8 @@ private const val LOW_SPACE = 2_000_000_000L
 @Composable
 private fun McrawStorageRow(ctx: android.content.Context) {
     var size by remember { mutableStateOf(0L) }
-    androidx.compose.runtime.LaunchedEffect(se.gendut.klipp.engine.McrawStore17u.revision) {
-        size = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { se.gendut.klipp.engine.McrawStore17u.bytes(ctx) }
+    androidx.compose.runtime.LaunchedEffect(se.gendut.klipp.engine.McrawStore.revision) {
+        size = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { se.gendut.klipp.engine.McrawStore.bytes(ctx) }
     }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     var ask by remember { mutableStateOf(false) }
@@ -609,7 +609,7 @@ private fun McrawStorageRow(ctx: android.content.Context) {
         confirmButton = {
             FlatTextButton(onClick = {
                 ask = false
-                scope.launch { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { se.gendut.klipp.engine.McrawStore17u.clearAll(ctx) }; size = 0 }
+                scope.launch { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { se.gendut.klipp.engine.McrawStore.clearAll(ctx) }; size = 0 }
             }, modifier = Modifier.testTag("set:clearMcraw:yes")) { Text(stringResource(R.string.settings_clear)) }
         },
         dismissButton = { FlatTextButton(onClick = { ask = false }) { Text(stringResource(R.string.app_cancel)) } },

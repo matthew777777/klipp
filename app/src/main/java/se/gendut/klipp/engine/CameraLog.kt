@@ -43,6 +43,11 @@ object CameraLog {
 
     /** The log input the camera metadata names – [meta]: named values (QuickTime keys), [texts]: XML documents – or null. */
     fun detect(texts: List<String>, meta: Map<String, String> = emptyMap()): OpenDrt.Input? {
+        // Klipp Lab: Apple's own log tag (iPhone, MotionCam's Apple Log export): com.apple.proapps.customgamma =
+        // "com.apple.apple-wide-gamut.apple-log" for Apple Log 2 (seen in MotionCam's Apple Log 2 export), Apple Log otherwise
+        meta.entries.firstOrNull { it.key.lowercase().endsWith("customgamma") }?.value?.lowercase()?.let { v ->
+            if ("apple" in v && "log" in v) return if ("wide-gamut" in v) OpenDrt.Input.APPLE2 else OpenDrt.Input.APPLE
+        }
         meta.entries.firstOrNull { it.key.lowercase().endsWith("colorgammasxs") }?.let { e ->
             when (norm(e.value)) {
                 "dlog" -> return OpenDrt.Input.DLOG
@@ -68,6 +73,27 @@ object CameraLog {
         }
         return null
     }
+
+    /**
+     * Klipp Lab: a MotionCam export in log names its curve and gamut only at the end of the file's [name]
+     * ("261201_191151_VIDEO_24mm_PANASONIC VLOG_PANASONIC-WG.mov"); the colour tags say BT.2020 whatever the gamut and the
+     * transfer is left unspecified. Only a file MotionCam made ([meta] make = MotionCam), and only the pairs of a curve and
+     * its own gamut seen in MotionCam's exports that are inputs here.
+     */
+    fun motionCam(name: String, meta: Map<String, String>): OpenDrt.Input? {
+        if (meta.none { it.key.lowercase().endsWith("make") && it.value.trim().equals("MotionCam", ignoreCase = true) }) return null
+        val n = name.uppercase()
+        return MOTIONCAM.entries.firstOrNull { "_" + it.key in n }?.value
+    }
+
+    private val MOTIONCAM = mapOf(
+        "SONY S-LOG3_S-GAMUT3C" to OpenDrt.Input.SLOG3,
+        "APPLE LOG_APPLE-LOG2" to OpenDrt.Input.APPLE2,
+        "PANASONIC VLOG_PANASONIC-WG" to OpenDrt.Input.VLOG,
+        "LOGC3_ARRI-WG3" to OpenDrt.Input.LOGC3,
+        "DAVINCI_DAVINCI-WG" to OpenDrt.Input.DI,
+        "ACES CCT_ACES-AP1" to OpenDrt.Input.ACESCCT,
+    )
 
     /** Klipp Lab: how much of a file's end [insta] needs (Insta360's trailer is a couple of kilobytes). */
     const val INSTA_TAIL = 64 * 1024

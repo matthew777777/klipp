@@ -36,7 +36,6 @@ target_link_libraries(klipp_whisper ggml ${LOG_LIB} android)
 set(CRAW_ROOT ${KLIPP_ROOT}/third_party/craw)
 add_library(klipp_craw SHARED
     craw_jni.cpp
-    craw17u_jni.cpp
     ${CRAW_ROOT}/src/Decoder.cpp
     ${CRAW_ROOT}/src/Reader.cpp
     ${CRAW_ROOT}/tools/common/Clip.cpp
@@ -64,17 +63,15 @@ target_compile_options(klipp_mcraw PRIVATE -O3 -fexceptions -frtti -fvisibility=
 target_link_options(klipp_mcraw PRIVATE -Wl,--gc-sections -Wl,-z,max-page-size=16384)
 target_link_libraries(klipp_mcraw ${LOG_LIB})
 
-# Klipp Lab: DNG frames (a folder of DNGs as a RAW clip: PhotonCamera's raw video, CinemaDNG) – the app's own reader
-add_library(klipp_dng SHARED dng17u_jni.cpp)
-target_compile_features(klipp_dng PRIVATE cxx_std_20)
-target_compile_options(klipp_dng PRIVATE -O3 -fexceptions -fvisibility=hidden)
-target_link_options(klipp_dng PRIVATE -Wl,-z,max-page-size=16384)
-
-# Klipp Lab: Rawr's RAW video (.rraw, Rawr 17U fork): frames of lossless JPEG tiles, decoded with the LJ92 decoder Rawr
-# itself uses (third_party/lj92, TinyDNG's, MIT)
+# RAW video read by the app's own readers and developed like MotionCam RAW (engine/McrawConvert.kt): Rawr's .rraw
+# (rraw_jni.cpp) and DNG frames – a folder of DNGs, CinemaDNG, PhotonCamera's ZIP (dng_jni.cpp). Lossless JPEG tiles
+# (the .rraw frames, compressed DNGs) with TinyDNG's LJ92 decoder (MIT, third_party/lj92)
 set(LJ92_ROOT ${KLIPP_ROOT}/third_party/lj92)
-add_library(klipp_rraw SHARED rraw17u_jni.cpp ${LJ92_ROOT}/tiny_dng_ljpeg92_v2.c)
-target_include_directories(klipp_rraw PRIVATE ${LJ92_ROOT})
-target_compile_features(klipp_rraw PRIVATE cxx_std_17)
-target_compile_options(klipp_rraw PRIVATE -O3 -fexceptions -fvisibility=hidden)
-target_link_options(klipp_rraw PRIVATE -Wl,-z,max-page-size=16384)
+add_library(klipp_raw SHARED
+    ${LJ92_ROOT}/tiny_dng_ljpeg92_v2.c
+    rraw_jni.cpp
+    dng_jni.cpp
+)
+target_include_directories(klipp_raw PRIVATE ${LJ92_ROOT})
+target_compile_options(klipp_raw PRIVATE -O3 -fexceptions -fvisibility=hidden -ffunction-sections -fdata-sections)
+target_link_options(klipp_raw PRIVATE -Wl,--gc-sections -Wl,-z,max-page-size=16384)

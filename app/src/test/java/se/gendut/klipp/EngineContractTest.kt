@@ -173,7 +173,10 @@ class EngineContractTest {
     @Test
     fun neutralLookAddsNoEffects() {
         val comp = CompositionBuilder.build(snap(), { Uri.parse("file:///m/$it.mp4") })!!
-        assertTrue(comp.sequences.flatMap { it.editedMediaItems }.all { it.effects.videoEffects.filterNot { it is androidx.media3.effect.Presentation || it is se.gendut.klipp.engine.PrerollDrop }.isEmpty() && it.effects.audioProcessors.dropLast(1).isEmpty() })
+        // (no effects; a sound has only its volume ramp – at a fixed level too, so a dragged level can be heard on it, see
+        // LiveLevel – and the stereo upmix last)
+        assertTrue(comp.sequences.flatMap { it.editedMediaItems }.all { it.effects.videoEffects.filterNot { it is androidx.media3.effect.Presentation || it is se.gendut.klipp.engine.PrerollDrop }.isEmpty() &&
+            it.effects.audioProcessors.dropLast(1).all { p -> p is se.gendut.klipp.engine.GainRampProcessor } })
     }
 
     @Test
@@ -202,7 +205,8 @@ class EngineContractTest {
         val a = comp.sequences[1].editedMediaItems.first { it.mediaItem.localConfiguration != null }
         assertEquals(2f, a.speedProvider.getSpeed(0), 1e-6f)
         assertEquals("only the volume (and the stereo upmix last)", 1, a.effects.audioProcessors.dropLast(1).size)
-        assertTrue(a.effects.audioProcessors[0] is androidx.media3.common.audio.ChannelMixingAudioProcessor)
+        // (the volume ramp, also for a fixed level: it follows the clip's level while that is dragged – see LiveLevel)
+        assertTrue(a.effects.audioProcessors[0] is se.gendut.klipp.engine.GainRampProcessor)
         // clipping takes source material = duration × speed
         val clip = v.mediaItem.clippingConfiguration
         assertTrue(kotlin.math.abs((q.video[0].clips[0].duration * 1_000_000).toLong() - (clip.endPositionUs - clip.startPositionUs)) < 50)

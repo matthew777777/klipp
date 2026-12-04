@@ -10,14 +10,15 @@ import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Klipp Lab: Rawr's RAW video (.rraw, recorded by the Rawr 17U fork, utalpt/rawr) – CinemaDNG's frames (lossless JPEG
- * tiles) in one file with the sound and each frame's levels and white balance, instead of a folder of DNGs. Read by
- * src/main/cpp/rraw17u_jni.cpp and developed on the GPU like MotionCam RAW (McrawConvert): the header's colour matrices
+ * Rawr's RAW video (.rraw, recorded by the Rawr 17U fork, utalpt/rawr) – CinemaDNG's frames (lossless JPEG tiles) in
+ * one file with the sound and each frame's levels and white balance, instead of a folder of DNGs. Read by
+ * src/main/cpp/rraw_jni.cpp and developed on the GPU like MotionCam RAW (McrawConvert): the header's colour matrices
  * and CFA, each frame's own black, white and as-shot neutral (its META record), the turn the phone was held at.
- * The file has no lens shading maps (none are applied).
+ * Klipp Lab: the lens shading maps Rawr writes into its META records (since the fork's map in .rraw) are applied as
+ * MotionCam's are; a file without them develops as before (its vignetting stays).
  */
-internal object Rraw17u : RawLib {
-    private val loadError: Throwable? = runCatching { System.loadLibrary("klipp_rraw") }.exceptionOrNull()
+internal object Rraw : RawLib {
+    private val loadError: Throwable? = runCatching { System.loadLibrary("klipp_raw") }.exceptionOrNull()
     override val available get() = loadError == null
 
     @JvmStatic private external fun nativeOpen(fd: Int): Long
@@ -27,16 +28,34 @@ internal object Rraw17u : RawLib {
     @JvmStatic private external fun nativeMetas(h: Long): DoubleArray?
     @JvmStatic private external fun nativeDecodeTo(h: Long, index: Int, out: ByteBuffer): String?
     @JvmStatic private external fun nativeAudio(h: Long, t0: LongArray): ShortArray?
+    @JvmStatic private external fun nativeShadingTimes(h: Long): LongArray?
+    @JvmStatic private external fun nativeShadingMap(h: Long, index: Int): FloatArray?
+
+    /**
+     * Klipp Lab: a lens shading map as the develop takes it (MotionCam's JSON keys): four channel arrays R, G even, G odd,
+     * B, row by row; [origin] / [span]: where the stored frame lies in the area the map covers (pixels).
+     */
+    private class Shading(val time: Long, val json: JSONArray, val cols: Int, val rows: Int)
 
     /** What an open file is: the info JSON (MotionCam's keys), its frames' times and the per-frame levels. */
-    private class Open(val info: String, val times: LongArray, val cfa: String, val metas: DoubleArray, val neutral: JSONArray)
+    private class Open(val info: String, val times: LongArray, val cfa: String, val metas: DoubleArray, val neutral: JSONArray,
+                       val shading: List<Shading> = emptyList(), val origin: JSONArray? = null, val span: JSONArray? = null)
     private val open = ConcurrentHashMap<Long, Open>()
 
-    fun isRraw(name: String) = name.endsWith(".rraw", ignoreCase = true)
+    override val heavyFrames get() = true
+
+    override fun openSource(ctx: Context, uri: Uri): RawSource? {
+        if (!available) return null
+        val pfd = runCatching { ctx.contentResolver.openFileDescriptor(uri, "r") }.getOrNull() ?: return null
+        // (the reader keeps the descriptor: frames are read from it when asked for)
+        val h = open(pfd.fd)
+        if (h == 0L) { pfd.close(); return null }
+        return RawSource(h) { close(h); runCatching { pfd.close() } }
+    }
 
     private fun cfaName(c: Int) = when (c) { 1 -> "grbg"; 2 -> "gbrg"; 3 -> "bggr"; else -> "rggb" }
 
-    override fun open(fd: Int): Long {
+    private fun open(fd: Int): Long {
         if (!available) return 0
         val h = runCatching { nativeOpen(fd) }.getOrDefault(0L)
         if (h == 0L) return 0
@@ -64,7 +83,23 @@ internal object Rraw17u : RawLib {
                 .put("firstFrame", JSONObject().put("width", fr[1]).put("height", fr[2]).put("asShotNeutral", neutral).put("orientation", 0))
                 .put("audioRate", audio?.optInt("rate", 0) ?: 0).put("audioChannels", audio?.optInt("channels", 0) ?: 0)
                 .put("rraw", JSONObject().put("fps", head.optInt("fps", 30)).put("device", head.optString("device")).put("mode", head.optString("videoMode")))
-            open[h] = Open(info.toString(), times, cfa, metas, neutral)
+            // Klipp Lab: the lens shading maps, and where the stored frame lies in the area they cover: the header's
+            // "shadingMapArea" {x, y, width, height} (raw frame) and "area" {x, width, rows} (the stored frame inside it)
+            val shading = runCatching {
+                val ts = nativeShadingTimes(h) ?: LongArray(0)
+                ts.indices.mapNotNull { i ->
+                    val g = nativeShadingMap(h, i) ?: return@mapNotNull null
+                    val cols = g[0].toInt(); val rows = g[1].toInt()
+                    val chans = JSONArray((0 until 4).map { c -> JSONArray((0 until cols * rows).map { k -> g[2 + k * 4 + c].toDouble() }) })
+                    Shading(ts[i], chans, cols, rows)
+                }
+            }.getOrElse { android.util.Log.e("KlippRraw", "shading", it); emptyList() }
+            val sm = head.optJSONObject("shadingMapArea") ?: cam.optJSONObject("shadingMapArea")
+            val ar = head.optJSONObject("area") ?: cam.optJSONObject("area")
+            val origin = sm?.let { JSONArray(listOf((ar?.optInt("x", 0) ?: 0) - it.optInt("x", 0), -it.optInt("y", 0))) }
+            val span = sm?.takeIf { it.optInt("width", 0) > 0 && it.optInt("height", 0) > 0 }?.let { JSONArray(listOf(it.optInt("width"), it.optInt("height"))) }
+            if (shading.isNotEmpty()) android.util.Log.i("KlippRraw", "lens shading: ${shading.size} map(s) ${shading[0].cols}x${shading[0].rows}, area $sm / $ar")
+            open[h] = Open(info.toString(), times, cfa, metas, neutral, shading, origin, span)
             return h
         } catch (e: Throwable) {
             android.util.Log.e("KlippRraw", "open", e)
@@ -86,7 +121,7 @@ internal object Rraw17u : RawLib {
         return best.takeIf { it >= 0 && bestD < 25e6 }
     }
 
-    override fun close(h: Long) { open.remove(h); runCatching { nativeClose(h) } }
+    private fun close(h: Long) { open.remove(h); runCatching { nativeClose(h) } }
     override fun info(h: Long): String = open[h]?.info ?: error("RRAW not open")
 
     override fun decodeTo(h: Long, index: Int, out: ByteBuffer): String? {
@@ -110,10 +145,15 @@ internal object Rraw17u : RawLib {
             m.put("iso", mm[i + 9].toInt())
         }
         if (!m.has("asShotNeutral")) m.put("asShotNeutral", o.neutral)
+        // Klipp Lab: the frame's lens shading map - the last one written up to its META (a short META keeps the last)
+        val at = metaFor(o.metas, o.times[index])?.let { o.metas[it].toLong() } ?: o.times[index]
+        (o.shading.lastOrNull { it.time <= at } ?: o.shading.firstOrNull())?.let { s ->
+            m.put("lensShadingMap", s.json).put("lensShadingMapWidth", s.cols).put("lensShadingMapHeight", s.rows)
+            o.origin?.let { m.put("lensShadingMapOrigin", it) }
+            o.span?.let { m.put("lensShadingMapSpan", it) }
+        }
         return m.toString()
     }
-
-    override fun emptyBottomRows(h: Long, limit: Int) = 0
 
     override fun audio(h: Long): Pair<ShortArray, Long>? {
         val t0 = LongArray(1)
@@ -122,7 +162,7 @@ internal object Rraw17u : RawLib {
     }
 
     /** A picker card's preview (the middle frame, each 2×2 block one pixel, white balance and a plain gamma) and what the clip is. */
-    fun thumb(ctx: Context, uri: Uri): Mcraw.Thumb? {
+    override fun thumb(ctx: Context, uri: Uri): Mcraw.Thumb? {
         val pfd = runCatching { ctx.contentResolver.openFileDescriptor(uri, "r") }.getOrNull() ?: return null
         try {
             val h = open(pfd.fd)

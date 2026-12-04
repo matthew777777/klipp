@@ -265,6 +265,15 @@ fun ExportOptions(
         Note("Clips whose grade ends in a LUT (log → Rec.709) or another SDR look go into the HLG / Dolby Vision file converted after BT.2408: SDR white at 203 cd/m² (75 % HLG). The file is HDR and mixes with OpenDRT clips, but those clips keep SDR highlights – for real HDR highlights, end the grade in OpenDRT.")
     }
     if (plan.hlg && hlgSdrNote != null) Note(hlgSdrNote)
+    // either HDR file as Dolby Vision 8.4, on phones with a Dolby Vision encoder (the same HLG underneath)
+    if ((plan.hdr || plan.hlg) && se.gendut.klipp.engine.EncoderCaps.dolbyVisionSupported) {
+        SectionLabel(stringResource(R.string.exportui_hdr_format))
+        Chips {
+            Choice(stringResource(R.string.exportui_hdr_format_hevc), !plan.effective.dolby, true, "exp:hevcHdr") { onChange(s.copy(dolby = false)) }
+            Choice(stringResource(R.string.exportui_hdr_format_dv), plan.effective.dolby, true, "exp:dv") { onChange(s.copy(dolby = true)) }
+        }
+        if (plan.effective.dolby) Note(stringResource(R.string.exportui_note_dv))
+    }
 
         }
         else -> {
@@ -351,7 +360,7 @@ fun ExportDialog(
                 }
                 Text(
                     "${ow}×$oh · ${stringResource(R.string.exportui_fps_value, fpsLabel(plan.fps))} · ${codecName(plan.effective.codec)}" +
-                        (if (plan.hlg && plan.effective.dolby) "" else if (plan.hlg) " HLG" else if (plan.hdr) " HDR" else if (plan.tenBit) " 10-bit" else "") + " · " +
+                        (if (plan.effective.dolby) "" else if (plan.hlg) " HLG" else if (plan.hdr) " HDR" else if (plan.tenBit) " 10-bit" else "") + " · " +
                         (if (s.bitrateMbps > 0f) mbpsLabel(realMbps) + (if (realMbps < askedMbps - 0.5) " (max)" else if (capMbps != null && realMbps > capMbps + 0.5) " (listed ${"%.0f".format(capMbps)})" else "") else stringResource(R.string.exportui_auto_lower)) + " · ≈ ${sizeLabel(mb)}",
                     color = K.OnSurface, fontSize = 13.sp, fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp).testTag("exp:summary"),
@@ -405,8 +414,8 @@ fun exportIssueText(i: se.gendut.klipp.engine.ExportPlan.Issue, plan: se.gendut.
         se.gendut.klipp.engine.ExportPlan.Kind.TEN_BIT_NONE -> Str.t(R.string.exportplan_ten_none)
         se.gendut.klipp.engine.ExportPlan.Kind.HDR_TO_SDR -> Str.t(R.string.exportplan_hdr_sdr)
         se.gendut.klipp.engine.ExportPlan.Kind.HDR_GRADED -> Str.t(R.string.app_hdr_blocked)
-        se.gendut.klipp.engine.ExportPlan.Kind.DV_NONE -> "This phone has no Dolby Vision encoder – exporting HLG."
-        se.gendut.klipp.engine.ExportPlan.Kind.HLG_NOT_READY -> "HLG needs every graded clip to end in an OpenDRT node (whole image, full mix, no film after it) and an HDR encoder – exporting SDR."
+        se.gendut.klipp.engine.ExportPlan.Kind.HLG_NOT_READY -> Str.t(R.string.exportplan_hlg_not_ready)
+        se.gendut.klipp.engine.ExportPlan.Kind.DV_NONE -> Str.t(R.string.exportplan_dv_none)
     }
 }
 

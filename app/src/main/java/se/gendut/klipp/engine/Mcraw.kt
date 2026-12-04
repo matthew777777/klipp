@@ -39,6 +39,20 @@ object Mcraw {
     }
 
     // for McrawConvert
+    /** An open .mcraw: its handle, closed with the file descriptor it came from (Klipp's, for RawLib). */
+    internal class Source(val h: Long, private val pfd: android.os.ParcelFileDescriptor) : AutoCloseable {
+        override fun close() { runCatching { nativeClose(h) }; runCatching { pfd.close() } }
+    }
+
+    /** Opens [uri] for reading; null when it can't be read as MCRAW (or the library isn't there). */
+    internal fun openSource(ctx: Context, uri: Uri): Source? {
+        if (!available) return null
+        val pfd = runCatching { ctx.contentResolver.openFileDescriptor(uri, "r") }.getOrNull() ?: return null
+        val h = runCatching { nativeOpen(pfd.fd) }.getOrDefault(0L)
+        if (h == 0L) { pfd.close(); return null }
+        return Source(h, pfd)
+    }
+
     internal fun open(fd: Int): Long = nativeOpen(fd)
     internal fun close(h: Long) = nativeClose(h)
     internal fun info(h: Long): String = nativeInfo(h)

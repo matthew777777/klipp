@@ -1,6 +1,8 @@
 package se.gendut.klipp.engine
 
 import android.content.Context
+import se.gendut.klipp.R
+import se.gendut.klipp.Str
 import android.graphics.ImageFormat
 import android.hardware.HardwareBuffer
 import android.media.ImageWriter
@@ -23,8 +25,6 @@ import java.nio.ByteBuffer
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlin.math.roundToLong
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
 
 /** Develops Cinematic RAW Studio video to project-owned 10-bit log editing media. */
 internal object CrawImport {
@@ -52,57 +52,6 @@ internal object CrawImport {
         val sampleRate = fields[6].toInt()
         val audioFrames = fields[7]
         val firstTimestampNs = fields[8]
-    }
-
-    /** Klipp Lab: a preview for the video picker – the middle frame developed small, its size, rate and length. */
-    class Thumb(val bitmap: android.graphics.Bitmap?, val width: Int, val height: Int, val fps: Double, val seconds: Double)
-
-    /** Klipp Lab: [Thumb] of a .CRAW (developed into the default log, at the default EI); null if it can't be read. */
-    fun thumb(context: Context, uri: Uri): Thumb? = runCatching {
-        context.contentResolver.openFileDescriptor(uri, "r")?.use { fd ->
-            val handle = open(fd.fd)
-            try {
-                val src = Source(handle, metadata(handle))
-                if (src.width < 2 || src.height < 2 || src.frames <= 0) return@use null
-                val settings = CrawSettings()
-                configure(handle, settings.xyzToGamut(), settings.logLut(), settings.ei)
-                val w = 320; val h = ((320.0 * src.height / src.width).toInt() / 2 * 2).coerceAtLeast(2)
-                val y = ByteBuffer.allocateDirect(w * h * 2)
-                val u = ByteBuffer.allocateDirect(w / 2 * (h / 2) * 2)
-                val v = ByteBuffer.allocateDirect(w / 2 * (h / 2) * 2)
-                decode(handle, src.frames / 2, w, h, y, w * 2, 2, u, w, 2, v, w, 2)
-                y.order(java.nio.ByteOrder.LITTLE_ENDIAN); u.order(java.nio.ByteOrder.LITTLE_ENDIAN); v.order(java.nio.ByteOrder.LITTLE_ENDIAN)
-                // P010 (10 bits in the top of each 16), video range, BT.709 matrix: good enough for a preview
-                val px = IntArray(w * h)
-                for (j in 0 until h) for (i in 0 until w) {
-                    val yy = ((y.getShort((j * w + i) * 2).toInt() and 0xffff) shr 6) - 64
-                    val ci = ((j / 2) * (w / 2) + i / 2) * 2
-                    val cb = ((u.getShort(ci).toInt() and 0xffff) shr 6) - 512
-                    val cr = ((v.getShort(ci).toInt() and 0xffff) shr 6) - 512
-                    val l = yy / 876f; val b0 = cb / 896f; val r0 = cr / 896f
-                    fun c(x: Float) = (x.coerceIn(0f, 1f) * 255).toInt()
-                    px[j * w + i] = (0xff shl 24) or (c(l + 1.5748f * r0) shl 16) or (c(l - 0.1873f * b0 - 0.4681f * r0) shl 8) or c(l + 1.8556f * b0)
-                }
-                val bmp = android.graphics.Bitmap.createBitmap(px, w, h, android.graphics.Bitmap.Config.ARGB_8888)
-                Thumb(bmp, src.width, src.height, src.fps, src.frames / src.fps)
-            } finally { close(handle) }
-        }
-    }.getOrNull()
-
-    /**
-     * Klipp Lab: what is being developed, for the app's progress strip ("Developing <name> (CRAW)… 42 %"), null when
-     * nothing is – a .CRAW develop ran with nothing on screen.
-     */
-    var status by androidx.compose.runtime.mutableStateOf<String?>(null)
-        private set
-    @Volatile private var label = "CRAW"
-    @Volatile private var lastPercent = -1
-
-    /** Klipp Lab: [convert] showing its progress as [status], named [name]. */
-    suspend fun convert(context: Context, uri: Uri, destination: File, settings: CrawSettings, name: String) {
-        label = name; lastPercent = -1
-        status = "Developing $name (CRAW)…"
-        try { convert(context, uri, destination, settings) } finally { status = null }
     }
 
     suspend fun convert(context: Context, uri: Uri, destination: File, settings: CrawSettings) {
@@ -133,15 +82,20 @@ internal object CrawImport {
                     }
                 }
                 fun transcode(sourceFd: Int) {
-                    val handle = open(sourceFd)
+                    // the decoder's own reasons are for developers: a file it can't read is damaged or not finished
+                    val handle = try { open(sourceFd) } catch (e: IOException) { throw IOException(Str.t(R.string.craw_unreadable), e) }
                     try {
                         val source = Source(handle, metadata(handle))
                         require(source.width >= 2 && source.height >= 2 && source.frames > 0) { "Invalid CRAW dimensions or frame count" }
                         configure(handle, settings.xyzToGamut(), settings.logLut(), settings.ei)
                         val hasAudio = source.audioFrames > 0
                         val video = if (hasAudio) temp(".video.mp4") else output
-                        writeVideo(source, video, job::ensureActive)
+                        writeVideo(source, video, settings.high, job::ensureActive)
                         if (hasAudio) writeAudioAndCopyVideo(source, video, output, job::ensureActive)
+                    } catch (e: IOException) {
+                        // the decoder's own reasons ("craw: …", e.g. the file got shorter while it was read) are for
+                        // developers: to the user the file is damaged or not finished
+                        if (e.message?.startsWith("craw:") == true) throw IOException(Str.t(R.string.craw_unreadable), e) else throw e
                     } finally {
                         close(handle)
                     }
@@ -156,10 +110,10 @@ internal object CrawImport {
         }
     }
 
-    private data class VideoInput(val name: String, val surface: Boolean, val width: Int, val height: Int)
+    private data class VideoInput(val name: String, val surface: Boolean, val width: Int, val height: Int, val maxBitrate: Int)
     private class Main10Exception(message: String, cause: Throwable? = null) : IOException(message, cause)
 
-    private fun writeVideo(source: Source, out: File, checkActive: () -> Unit) {
+    private fun writeVideo(source: Source, out: File, high: Boolean, checkActive: () -> Unit) {
         val mime = MediaFormat.MIMETYPE_VIDEO_HEVC
         val direct = MediaCodecInfo.CodecCapabilities.COLOR_FormatYUVP010
         val surface = MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
@@ -185,10 +139,11 @@ internal object CrawImport {
                             (source.height * scale).toInt() / yAlignment * yAlignment
                     }.distinct().filter { (w, h) -> w > 0 && h > 0 && video.areSizeAndRateSupported(w, h, source.fps) }
                 for ((w, h) in sizes) {
-                    if (direct in caps.colorFormats) add(VideoInput(info.name, false, w, h))
-                    if (Build.VERSION.SDK_INT >= 33 && surface in caps.colorFormats) add(VideoInput(info.name, true, w, h))
+                    val top = video.bitrateRange.upper
+                    if (direct in caps.colorFormats) add(VideoInput(info.name, false, w, h, top))
+                    if (Build.VERSION.SDK_INT >= 33 && surface in caps.colorFormats) add(VideoInput(info.name, true, w, h, top))
                     // Some hardware encoders accept P010 without advertising it.
-                    if (direct !in caps.colorFormats) add(VideoInput(info.name, false, w, h))
+                    if (direct !in caps.colorFormats) add(VideoInput(info.name, false, w, h, top))
                 }
             }
         }.sortedByDescending { it.width.toLong() * it.height }
@@ -196,7 +151,7 @@ internal object CrawImport {
         for (candidate in candidates) {
             checkActive()
             try {
-                writeVideoAttempt(source, out, candidate, checkActive)
+                writeVideoAttempt(source, out, candidate, high, checkActive)
                 return
             } catch (e: Main10Exception) {
                 failure.addSuppressed(e)
@@ -207,7 +162,7 @@ internal object CrawImport {
         throw failure
     }
 
-    private fun writeVideoAttempt(source: Source, out: File, input: VideoInput, checkActive: () -> Unit) {
+    private fun writeVideoAttempt(source: Source, out: File, input: VideoInput, high: Boolean, checkActive: () -> Unit) {
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_HEVC, input.width, input.height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, if (input.surface) MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
                 else MediaCodecInfo.CodecCapabilities.COLOR_FormatYUVP010)
@@ -219,7 +174,7 @@ internal object CrawImport {
             setFloat(MediaFormat.KEY_FRAME_RATE, source.fps.toFloat())
             setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-            setInteger(MediaFormat.KEY_BIT_RATE, (input.width.toDouble() * input.height * source.fps * .35).coerceIn(1_000_000.0, 100_000_000.0).toInt())
+            setInteger(MediaFormat.KEY_BIT_RATE, CrawSettings.bitRate(input.width, input.height, source.fps, high, input.maxBitrate))
         }
         val muxer = MediaMuxer(out.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
         try {
@@ -274,9 +229,6 @@ internal object CrawImport {
                         }
                         lastPtsUs = pts
                         frame++
-                        // Klipp Lab: the progress, in whole percents
-                        val pct = frame * 100 / source.frames.coerceAtLeast(1)
-                        if (pct != lastPercent) { lastPercent = pct; status = "Developing $label (CRAW)… $pct %" }
                         false
                     } finally {
                         if (!submittedToWriter) image.close()
@@ -337,7 +289,9 @@ internal object CrawImport {
                     if (buffer.capacity() < size) buffer = ByteBuffer.allocateDirect(size)
                     buffer.clear()
                     check(extractor.readSampleData(buffer, 0) == size) { "Short developed video sample" }
-                    sample.set(0, size, extractor.sampleTime, extractor.sampleFlags)
+                    // (the extractor's sync flag is the muxer's key-frame flag – same bit, but lint wants MediaCodec's constant)
+                    val key = if (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+                    sample.set(0, size, extractor.sampleTime, key)
                     muxer.writeSampleData(videoTrack, buffer, sample)
                     extractor.advance()
                 }

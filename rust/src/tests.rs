@@ -420,6 +420,45 @@ fn keyframes_add_move_delete() {
     }
 }
 
+/// F42: animation off keeps the value at the app's playhead in one step – the app sets the engine's playhead first
+/// (toggleAnimation keeps the value at the engine's own playhead, which is usually somewhere else), then toggles.
+#[test]
+fn animation_off_keeps_the_value_at_the_playhead_in_one_step() {
+    let mut b = Bridge::new();
+    ok(&mut b, "file.import", json!({"paths": [media("klipp_a.mp4")]}));
+    ok(&mut b, "file.newSequence", json!({"width": 1280, "height": 720, "fps": 25.0}));
+    let tps = filmcraft_engine::time::TICKS_PER_SECOND;
+    ok(&mut b, "project.setMarks", json!({"item": 1, "in": 0, "out": 6 * tps - tps / 25}));
+    ok(&mut b, "source.open", json!({"item": 1}));
+    ok(&mut b, "playhead.set", json!({"seconds": 0.0}));
+    ok(&mut b, "source.insert", json!({}));
+    let snap: Value = serde_json::from_str(&b.snapshot()).unwrap();
+    let c = snap["sequence"]["video"][0]["clips"][0]["id"].as_u64().unwrap();
+    // scale 100 at 1 s, 150 at 3 s: 125 at 2 s
+    ok(&mut b, "effects.setParam", json!({"clip": c, "effect": "motion", "param": "scale", "value": 100.0, "keyframe": true, "time": tps}));
+    ok(&mut b, "effects.setParam", json!({"clip": c, "effect": "motion", "param": "scale", "value": 150.0, "time": 3 * tps}));
+    // the engine's playhead is left at the first key (as an earlier edit leaves it); the app's stands at 2 s
+    ok(&mut b, "playhead.set", json!({"time": tps}));
+    let steps0 = serde_json::from_str::<Value>(&b.snapshot()).unwrap()["undoIds"].as_array().map(|a| a.len()).unwrap_or(0);
+    // the app's plan (ProjectController.toggleAnimationLocked)
+    ok(&mut b, "playhead.set", json!({"time": 2 * tps}));
+    ok(&mut b, "effects.toggleAnimation", json!({"clip": c, "effect": "motion", "param": "scale"}));
+    let snap: Value = serde_json::from_str(&b.snapshot()).unwrap();
+    let cl = &snap["sequence"]["video"][0]["clips"][0];
+    assert!(cl["kf"]["scale"].is_null(), "{}", cl["kf"]);
+    assert!((cl["scale"].as_f64().unwrap() - 125.0).abs() < 1e-6, "kept {}", cl["scale"]);
+    assert_eq!(snap["undoIds"].as_array().map(|a| a.len()).unwrap_or(0), steps0 + 1, "one undo step");
+    // and one Undo brings the curve back whole
+    ok(&mut b, "edit.undo", json!({}));
+    let snap: Value = serde_json::from_str(&b.snapshot()).unwrap();
+    assert_eq!(snap["sequence"]["video"][0]["clips"][0]["kf"]["scale"].as_array().map(|a| a.len()), Some(2));
+    // without the playhead set first (the old plan): the value at the engine's own playhead, 100 – not 125
+    ok(&mut b, "playhead.set", json!({"time": tps}));
+    ok(&mut b, "effects.toggleAnimation", json!({"clip": c, "effect": "motion", "param": "scale"}));
+    let snap: Value = serde_json::from_str(&b.snapshot()).unwrap();
+    assert!((snap["sequence"]["video"][0]["clips"][0]["scale"].as_f64().unwrap() - 100.0).abs() < 1e-6);
+}
+
 /// Project settings: resolution and frame rate can be changed afterwards.
 #[test]
 fn sequence_settings_change() {
@@ -1328,6 +1367,52 @@ fn transcript_of_a_media_item() {
     // no transcript: empty
     ok(&mut b, "transcript.delete", json!({"items": [1]}));
     assert!(ok(&mut b, "klipp.transcriptOf", json!({"item": 1}))["words"].as_array().unwrap().is_empty());
+}
+
+/// "Remove pauses" stays within a take: the silence between two words of one clip goes, the pictures between two
+/// clips' words stay (the engine's own command counts every stretch without words as a pause).
+#[test]
+fn pauses_are_removed_within_a_take_only() {
+    let mut b = Bridge::new();
+    ok(&mut b, "file.import", json!({"paths": [media("klipp_a.mp4"), media("klipp_b.mp4")]}));
+    let snap: Value = serde_json::from_str(&b.snapshot()).unwrap();
+    let (ia, ib) = (snap["media"][0]["id"].as_u64().unwrap(), snap["media"][1]["id"].as_u64().unwrap());
+    let m0 = snap["media"][0].clone();
+    ok(&mut b, "file.newSequence", json!({"width": m0["width"], "height": m0["height"], "fps": m0["fps"]}));
+    for (item, at) in [(ia, 0.0), (ib, 10.0)] {
+        ok(&mut b, "source.open", json!({"item": item}));
+        ok(&mut b, "playhead.set", json!({"seconds": at}));
+        ok(&mut b, "source.insert", json!({}));
+    }
+    let tps = filmcraft_engine::time::TICKS_PER_SECOND as i64;
+    let word = |t: &str, a: f64, e: f64| json!({"text": t, "start": (a * tps as f64) as i64, "end": (e * tps as f64) as i64});
+    // the first clip: a line, four seconds of silence, a line; the second clip speaks five seconds in
+    ok(&mut b, "transcript.set", json!({"item": ia, "transcript": {"language": "en", "source": "whisper", "speakers": [], "words": [word("One", 1.0, 2.0), word("two.", 6.0, 7.0)]}}));
+    ok(&mut b, "transcript.set", json!({"item": ib, "transcript": {"language": "en", "source": "whisper", "speakers": [], "words": [word("Three.", 5.0, 6.0)]}}));
+    let length = |b: &Bridge| -> f64 {
+        let s: Value = serde_json::from_str(&b.snapshot()).unwrap();
+        s["sequence"]["duration"].as_f64().unwrap()
+    };
+    let before = length(&b);
+    assert!((before - 20.0).abs() < 0.1, "{before}");
+    let r = ok(&mut b, "klipp.removePauses", json!({"minSeconds": 0.8, "keepSeconds": 0.15}));
+    // one pause: 2.0–6.0 s less 0.15 s kept on each side
+    assert_eq!(r["removed"], 1, "{r}");
+    assert!((r["seconds"].as_f64().unwrap() - 3.7).abs() < 0.05, "{r}");
+    assert!((length(&b) - (before - 3.7)).abs() < 0.05);
+    // the eight seconds between "two." and "Three." – the end of one clip, the start of the next – are still there
+    let words = ok(&mut b, "transcript.inspect", json!({}))["words"].as_array().unwrap().clone();
+    let at = |k: usize| words[k]["start"].as_i64().unwrap() as f64 / tps as f64;
+    assert!((at(2) - at(1) - (4.0 + 5.0)).abs() < 0.05, "two. at {}, Three. at {}", at(1), at(2));
+    // nothing more to take; one undo step brings the pause back
+    assert_eq!(ok(&mut b, "klipp.removePauses", json!({"minSeconds": 0.8, "keepSeconds": 0.15}))["removed"], 0);
+    ok(&mut b, "edit.undo", json!({}));
+    assert!((length(&b) - before).abs() < 0.05);
+    // a take cut in two by a text edit is still one take: its pieces lie end to end
+    ok(&mut b, "transcript.set", json!({"item": ia, "transcript": {"language": "en", "source": "whisper", "speakers": [], "words": [word("One", 1.0, 2.0), word("um", 2.1, 2.5), word("two.", 6.0, 7.0)]}}));
+    ok(&mut b, "transcript.extract", json!({"from": 1, "to": 1}));
+    let r = ok(&mut b, "klipp.removePauses", json!({"minSeconds": 0.8, "keepSeconds": 0.15}));
+    assert_eq!(r["removed"], 1, "{r}");
 }
 
 /// Color labels: set on clips (one undo step), shown in the snapshot, kept by a split; null = the media item's label.

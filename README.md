@@ -15,11 +15,11 @@ Its focus: **log video, RAW video and HDR** from phone cameras, graded and expor
 
 | | |
 |---|---|
-| **Rawr RAW** (.rraw) | Recorded by the Rawr 17U fork: opens directly (no CinemaDNG step) and develops on the GPU into a log video, with each frame's levels and white balance and the sound in the file. Klipp Lab only. |
-| **One RAW tab** | .rraw, .mcraw, .CRAW and DNG clips together, from as many source folders as you add (× removes one); a coloured badge says which kind each card is. Klipp Lab only. |
-| **DNG clips** | A folder per recording (PhotonCamera's DNG folders and its ZIP container, read without unpacking) - add the folder they're recorded into once and every recording shows. Klipp Lab only. |
+| **Rawr RAW** (.rraw) | Recorded by the Rawr 17U fork: opens directly (no CinemaDNG step) and develops on the GPU into a log video, with each frame's levels and white balance and the sound in the file. Rawr's lens shading map, when the file carries it, is applied too (Klipp Lab only). In Klipp too since 0.23.0-alpha.8, after Klipp Lab's. |
+| **One RAW tab** | .rraw, .mcraw, .CRAW and DNG clips together, from as many source folders as you add (× removes one); a coloured badge says which kind each card is. In Klipp too since 0.23.0-alpha.8, after Klipp Lab's. |
+| **DNG clips** | A folder per recording (PhotonCamera's DNG folders and its ZIP container, read without unpacking) - add the folder they're recorded into once and every recording shows. In Klipp too since 0.23.0-alpha.8, after Klipp Lab's. |
 | **MotionCam RAW** (.mcraw) | Developed on the GPU into a log video (S-Log3, LogC4, F-Log2, DaVinci Intermediate…). Clips go on the timeline at once and switch to their develop when ready. Needs a 10-bit HEVC encoder. In Klipp too since 0.22.0-beta.1, ported from here (#12). |
-| **Live EI** | The EI shows at once, as on a cinema camera; Develop bakes it in from the RAW. A pasted grade carries the EI to every RAW clip. |
+| **Live EI** | The EI shows at once, as on a cinema camera, marked "Preview only" until Develop bakes it in from the RAW. A pasted grade carries the EI to every RAW clip. |
 | **Orientation** | MotionCam clips stand as shot - portrait, or with the phone turned round (each frame's orientation, or the one locked in MotionCam). A Rotation choice in the picker turns the selected clips by hand. Reported by kavascript on Telegram. |
 | **Cinematic RAW** (.CRAW) | By [matthew777777](https://github.com/matthew777777), with his app's decoder. Same develop as MotionCam RAW. Android 12+. His import is in Klipp too since 0.22.0-beta.1 (#11); here CFA takes are developed on the GPU. |
 
@@ -28,7 +28,7 @@ Its focus: **log video, RAW video and HDR** from phone cameras, graded and expor
 | | |
 |---|---|
 | **HLG export** | From each clip's OpenDRT node: Rec.2100 HLG, 10-bit HEVC, shown as HDR by Google Photos. Needs a 10-bit HDR HEVC encoder. |
-| **Dolby Vision export** | The same grade as Dolby Vision 8.4, with metadata from the edited frames. Dolby Vision clips in come out as Dolby Vision again. Only on phones with a Dolby Vision encoder (the 17 Ultra has one). |
+| **Dolby Vision export** | The same grade as Dolby Vision 8.4, with metadata from the edited frames. Dolby Vision clips in come out as Dolby Vision again. Only on phones with a Dolby Vision encoder (the 17 Ultra has one). In Klipp too since 0.23.0-alpha.8. |
 | **EI and white balance per clip** | Applied before all nodes, as in a raw developer; for George Kiarie's 17 Ultra camera mods also where the sensor clips. |
 | **SDR grades in HLG** | Clips graded with a LUT (or with no OpenDRT node) go into an HLG export too, converted from SDR as ITU-R BT.2408 does it (SDR white at 203 nits). Automatic, as in Klipp 0.23. |
 | **LUT browser** | Previews of the current frame, groups, fast .zip import (the faster .cube reading is in Klipp 0.22 too, #13). |
@@ -44,6 +44,7 @@ Its focus: **log video, RAW video and HDR** from phone cameras, graded and expor
 - 📥 **Import:** Pictures, delete files from the phone, a picture on ProRes and CineForm cards, tags on the cards (the log curve the file names or Xiaomi's LOG, HLG / PQ, DOLBY VISION, 10-BIT, the codec) and a Log chip
 - 🎛️ **Insta360 I-Log** as an input (X6 and Luna): suggested for a clip from the X6 that says it's I-Log; a clip exported from Insta360's app is picked by hand. Klipp Lab doesn't edit 360 video: reframe it to a flat video in Insta360's app first
 - 🎛️ **GoPro GP-Log2** (suggested for a clip straight from the camera) and **Xiaomi Mi-Log** as inputs · **Settings → Pipeline → Xiaomi LOG clips**: S-Log3 (George Kiarie's mod, default) or Mi-Log (stock camera)
+- 🎛️ **Apple Log 2** as an input (Apple's own tag) · **MotionCam log exports** found by their file name: V-Log, LogC3, DaVinci Intermediate, ACEScct, S-Log3, Apple Log 2 - export each curve with its own gamut
 
 ### 📱 App
 

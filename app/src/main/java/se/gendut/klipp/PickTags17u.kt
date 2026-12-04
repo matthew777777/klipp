@@ -62,6 +62,7 @@ object PickTags17u {
         }.getOrNull() ?: return null
         val ex = se.gendut.klipp.engine.Hdr17u.extra(c, uri)
         val log = boxes?.let { CameraLog.detect(it.texts, it.meta) } ?: CameraLog.insta(tail) ?: ex.gopro
+            ?: boxes?.let { CameraLog.motionCam(se.gendut.klipp.engine.RawKind.displayName(c, uri), it.meta) }
         val t = Tags(
             log = log,
             // (the camera's own file names its profile - "standard" is no log; an app's export names none)
@@ -115,12 +116,18 @@ object PickTags17u {
     /** The log curve's short name on a card. */
     fun short(i: OpenDrt.Input): String = when (i) {
         OpenDrt.Input.ILOG -> "I-LOG"
+        OpenDrt.Input.APPLE -> "APPLE LOG"
+        OpenDrt.Input.APPLE2 -> "APPLE LOG 2"
         OpenDrt.Input.MILOG -> "MI-LOG"
         OpenDrt.Input.GPLOG2 -> "GP-LOG2"
         OpenDrt.Input.DLOG -> "D-LOG"
         OpenDrt.Input.DLOG2 -> "D-LOG2"
         OpenDrt.Input.VLOG -> "V-LOG"
         OpenDrt.Input.SLOG3, OpenDrt.Input.SLOG3SG -> "S-LOG3"
+        OpenDrt.Input.LOGC3 -> "LOGC3"
+        OpenDrt.Input.LOGC4 -> "LOGC4"
+        OpenDrt.Input.DI -> "DAVINCI"
+        OpenDrt.Input.ACESCCT -> "ACESCCT"
         else -> i.label.uppercase()
     }
 

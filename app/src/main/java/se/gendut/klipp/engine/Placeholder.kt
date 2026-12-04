@@ -16,11 +16,11 @@ import java.nio.ByteBuffer
 /**
  * Klipp Lab: a stand-in for a RAW clip still being developed - a small video of its middle frame, as long as the clip,
  * with silent sound when the clip has sound (so the timeline makes its audio clip too). It goes on the timeline at once,
- * and the develop takes its place when ready (McrawStore17u.relink), as a RAW redevelop does. Made in a fraction of a
+ * and the develop takes its place when ready (McrawStore.relink), as a RAW redevelop does. Made in a fraction of a
  * second: the develop's own size and frame rate (the project keeps both through the relink), one encoded picture
  * written on every frame time.
  */
-internal object Placeholder17u {
+internal object Placeholder {
     /** In the file name (after the clip's own name, which the timeline shows until the develop replaces it). */
     const val MARK = "_placeholder_"
 
@@ -32,14 +32,13 @@ internal object Placeholder17u {
     /** The RAW clip's name (without its extension) a placeholder was made for. */
     fun clipName(u: Uri): String? = File(u.path ?: return null).name.substringBefore(MARK).takeIf { it.isNotEmpty() }
 
-    /** The stand-in for [src] (a .mcraw or a DNG folder), or null when it can't be made (the import then waits as before). */
+    /** The stand-in for the RAW video [src] (see [RawLib]), or null when it can't be made (the import then waits for the develops). */
     fun make(ctx: Context, src: Uri, name: String, draft: Boolean): Uri? = runCatching { make0(ctx, src, name, draft) }
         .onFailure { android.util.Log.e("KlippPlaceholder", "make $name", it) }.getOrNull()
 
     private fun make0(ctx: Context, src: Uri, name: String, draft: Boolean): Uri? {
-        val lib = RawLib.of(ctx, src)
-        if (lib === Craw17u) return null
-        val thumb = (if (lib === DngSeq17u) DngSeq17u.thumb(ctx, src) else if (lib === Rraw17u) Rraw17u.thumb(ctx, src) else Mcraw.thumb(ctx, src)) ?: return null
+        val lib = RawLib.of(ctx, src) ?: return null
+        val thumb = lib.thumb(ctx, src) ?: return null
         if (thumb.seconds <= 0 || thumb.width <= 0 || thumb.height <= 0) return null
         val s = lib.openSource(ctx, src) ?: return null
         val (rate, channels) = try { JSONObject(lib.info(s.h)).let { it.optInt("audioRate") to it.optInt("audioChannels") } } finally { s.close() }
@@ -50,7 +49,7 @@ internal object Placeholder17u {
         val (w, h) = McrawConvert.pickSize(if (draft) thumb.width / 2 else thumb.width, if (draft) ch / 2 else ch, fps)
             ?.let { it.first to it.second } ?: return null
         val base = name.substringBeforeLast('.').replace(Regex("[^A-Za-z0-9_-]"), "_").take(60)
-        val out = File(McrawStore17u.dir(ctx), "$base$MARK${if (draft) "q" else "f"}${System.nanoTime()}.mp4")
+        val out = File(McrawStore.dir(ctx), "$base$MARK${if (draft) "q" else "f"}${System.nanoTime()}.mp4")
         val durUs = (thumb.seconds * 1e6).toLong()
         val frameUs = if (thumb.fps > 0) (1e6 / thumb.fps).toLong() else 33_333L
         val video = encodeVideo(thumb.bitmap, w, h)
@@ -58,7 +57,7 @@ internal object Placeholder17u {
         val mux = MediaMuxer(out.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
         // Klipp Lab: turned as the clip was shot (the develop gets the same), see Mcraw.rotationOf
         // (or the turn chosen in the picker's Rotation)
-        val rotation = se.gendut.klipp.McrawFolder17u.rotFor(ctx, src) ?: thumb.rotation
+        val rotation = se.gendut.klipp.McrawFolder.rotFor(ctx, src) ?: thumb.rotation
         if (rotation != 0) mux.setOrientationHint(rotation)
         try {
             val vt = mux.addTrack(video.first)

@@ -49,4 +49,19 @@ class ILogTest {
     private fun ptcl(v: String) = byteArrayOf(1, 2) + "PTCL".toByteArray() + byteArrayOf('c'.code.toByte(), 1, 0, 10) + v.toByteArray()
     @Test fun goproLog2() = assertEquals(OpenDrt.Input.GPLOG2, CameraLog.gopro(ptcl("GPLOG2\u0000IC")))
     @Test fun goproFlat() = assertEquals(null, CameraLog.gopro(ptcl("FLAT\u0000ATIC")))
+
+    // Klipp Lab: Apple's log tag (MotionCam's Apple Log 2 export); Apple Log 2 keeps Apple Log's curve
+    @Test fun appleLog2Tag() = assertEquals(OpenDrt.Input.APPLE2,
+        CameraLog.detect(emptyList(), mapOf("com.apple.proapps.customgamma" to "com.apple.apple-wide-gamut.apple-log")))
+    @Test fun appleLogTag() = assertEquals(OpenDrt.Input.APPLE,
+        CameraLog.detect(emptyList(), mapOf("com.apple.proapps.customgamma" to "com.apple.log")))
+    private val mc = mapOf("com.apple.quicktime.make" to "MotionCam")
+    @Test fun motionCamVlog() = assertEquals(OpenDrt.Input.VLOG, CameraLog.motionCam("261201_191151_VIDEO_24mm_PANASONIC VLOG_PANASONIC-WG.mov", mc))
+    @Test fun motionCamLogC3() = assertEquals(OpenDrt.Input.LOGC3, CameraLog.motionCam("261201_191151_VIDEO_24mm_LOGC3_ARRI-WG3.mov", mc))
+    @Test fun motionCamDi() = assertEquals(OpenDrt.Input.DI, CameraLog.motionCam("261201_191151_VIDEO_24mm_DAVINCI_DAVINCI-WG.mov", mc))
+    @Test fun motionCamAces() = assertEquals(OpenDrt.Input.ACESCCT, CameraLog.motionCam("261201_191151_VIDEO_24mm_ACES CCT_ACES-AP1.mov", mc))
+    @Test fun motionCamSlog3() = assertEquals(OpenDrt.Input.SLOG3, CameraLog.motionCam("261204_110008_VIDEO_24mm_SONY S-LOG3_S-GAMUT3C.mov", mc))
+    @Test fun motionCamOtherMake() = assertEquals(null, CameraLog.motionCam("x_LOGC3_ARRI-WG3.mov", mapOf("com.apple.quicktime.make" to "Apple")))
+    @Test fun motionCamUnknownPair() = assertEquals(null, CameraLog.motionCam("x_CANON LOG 3_CANON-CINEMA.mov", mc))
+    @Test fun appleLog2Grey() = assertEquals(0.18, OpenDrt.oetf(0.48823529f, OpenDrt.Input.APPLE2.oetf).toDouble(), 0.002)
 }

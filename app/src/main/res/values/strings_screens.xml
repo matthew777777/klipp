@@ -296,6 +296,7 @@
     <string name="realmode_mark_out">Mark out</string>
     <string name="realmode_insert">Insert</string>
     <string name="realmode_overwrite">Overwrite</string>
+    <string name="realmode_edit_target">To %1$s · tap a track\'s name on the timeline to choose another</string>
     <string name="realmode_exporting">Exporting</string>
     <plurals name="projectsscreen_proxy_progress">
         <item quantity="one">In progress: %1$d file.</item>
@@ -347,6 +348,14 @@
     </plurals>
     <string name="medialibrary_allow_videos">Allow videos</string>
     <string name="medialibrary_find_in_folder">Find in folder</string>
+    <string name="medialibrary_relink_doubt_title">Not the same file</string>
+    <plurals name="medialibrary_relink_doubt_text">
+        <item quantity="one">“%2$s” in the folder is another file than the one the project was made with. Link it only if it is the same take – a converted copy, for example.</item>
+        <item quantity="other">The folder has %1$d files named “%2$s”, none of them the one the project was made with. Link one only if it is the same take – a converted copy, for example.</item>
+    </plurals>
+    <string name="medialibrary_relink_doubt_project">In the project: %1$s</string>
+    <string name="medialibrary_relink_doubt_link">Link %1$s</string>
+    <string name="medialibrary_relink_doubt_leave">Leave it missing</string>
     <string name="medialibrary_missing_badge">Missing</string>
     <string name="settings_render_auto">Render automatically (all projects)</string>
     <string name="settings_delete_renders_all">Delete renders (all projects)</string>
@@ -477,4 +486,9 @@
     <string name="projectsscreen_clips_fit">Fit inside (bars)</string>
     <string name="projectsscreen_clips_title">Clips in the frame</string>
     <string name="projectsscreen_clips_hint">For every clip, also the ones you add later. A clip you scale by hand keeps its own size.</string>
+    <string name="exportui_hdr_format">HDR format</string>
+    <string name="exportui_hdr_format_hevc">HEVC</string>
+    <string name="exportui_hdr_format_dv">Dolby Vision 8.4</string>
+    <string name="exportui_note_dv">Dolby Vision profile 8.4: the same HLG picture, encoded by the phone\'s Dolby Vision encoder, which makes the dynamic metadata from the exported frames – so cut and graded clips get metadata that matches what is in the file. Plays as HLG where there is no Dolby Vision.</string>
+    <string name="exportplan_dv_none">This phone has no Dolby Vision encoder – exporting HEVC.</string>
 </resources>

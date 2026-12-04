@@ -45,8 +45,8 @@ android {
         applicationId = "se.gendut.klipp"
         minSdk = 29
         targetSdk = 36
-        versionCode = 116
-        versionName = "0.23.0-alpha.7"
+        versionCode = 119
+        versionName = "0.23.0-alpha.10"
         ndk { abiFilters += "arm64-v8a" }
         // speech recognition is always built optimized (the debug build's -O0 would be tens of times slower)
         externalNativeBuild { cmake { arguments += listOf("-DCMAKE_BUILD_TYPE=Release", "-DANDROID_STL=c++_shared") } }
@@ -103,7 +103,7 @@ android {
         create("designTest") {
             initWith(getByName("release"))
             applicationIdSuffix = ".designtest"
-            versionNameSuffix = "-designtest.355"
+            versionNameSuffix = "-designtest.388"
             // the export's test points (the copy's latch, a refused foreground start, the time limit): this build only
             buildConfigField("boolean", "TEST_HOOKS", "true")
             manifestPlaceholders["appLabel"] = "Klipp test"
@@ -113,7 +113,7 @@ android {
     // Klipp Lab (fork utalpt/klipp, branch xiaomi-17u): its own app id and name, installed beside Klipp. The version is
     // Klipp's plus the fork's release number N: versionName <Klipp's>-17u.N, versionCode <Klipp's> * 100 + N (as in Rawr
     // 17U). Kept in this one block so Klipp's own lines merge unchanged.
-    val klipp17u = 3
+    val klipp17u = 1
     // Which app the build is (as Rawr 17U's): the release (a v*-17u.N tag) is Klipp Lab; the public debug build (each push
     // to xiaomi-17u, -Pklipp17uKind=debug) is Klipp Lab Debug; a private test build (-Pklipp17uKind=test) is Klipp Lab
     // Test - each with its own id, installed side by side, its projects its own
@@ -222,20 +222,39 @@ val licenseAssets = tasks.register<LicenseAssets>("licenseAssets") { licenses.se
  * ndk in rust/) and the ProRes import (tools/ffmpeg/build.sh). A release without one of them still builds, installs and
  * runs, and fails only when the feature is used – 0.22.1 and 0.23.0-alpha.4/alpha.5 went out without the ProRes import.
  * So a release build stops here instead.
+ *
+ * A library that is there says nothing of what it was built from: Gradle never runs cargo or the script, so after a
+ * change in rust/ or tools/ffmpeg the release would go out with the Kotlin side of the change and the old native half.
+ * The build stops for a library older than any of its sources too (a checkout or an edit gives a source a new date; a
+ * build after it gives the library a newer one).
  */
 abstract class CheckNativeLibs : DefaultTask() {
     @get:Input abstract val names: ListProperty<String>
     @get:Internal abstract val dir: DirectoryProperty
+    /** Per library (the same order as [names]): what it is built from. */
+    @get:Internal abstract val bridgeSources: ConfigurableFileCollection
+    @get:Internal abstract val proresSources: ConfigurableFileCollection
     @TaskAction fun check() {
         val missing = names.get().filter { !dir.file(it).get().asFile.isFile }
         if (missing.isNotEmpty()) throw GradleException(
             "Missing from app/src/main/jniLibs/arm64-v8a: ${missing.joinToString()} – build them first " +
+                "(libklipp_bridge.so: cargo ndk in rust/, see README; libklipp_prores.so: tools/ffmpeg/build.sh)")
+        val old = listOf("libklipp_bridge.so" to bridgeSources, "libklipp_prores.so" to proresSources).mapNotNull { (name, sources) ->
+            val lib = dir.file(name).get().asFile
+            val newer = sources.asFileTree.files.filter { it.isFile && it.lastModified() > lib.lastModified() }.sortedByDescending { it.lastModified() }
+            if (newer.isEmpty()) null else "$name is older than ${newer.first().name}" + (if (newer.size > 1) " and ${newer.size - 1} more of its sources" else "")
+        }
+        if (old.isNotEmpty()) throw GradleException(
+            "Built from older sources: ${old.joinToString("; ")} – build again before a release " +
                 "(libklipp_bridge.so: cargo ndk in rust/, see README; libklipp_prores.so: tools/ffmpeg/build.sh)")
     }
 }
 val checkNativeLibs = tasks.register<CheckNativeLibs>("checkNativeLibs") {
     names.set(listOf("libklipp_bridge.so", "libklipp_prores.so"))
     dir.set(layout.projectDirectory.dir("src/main/jniLibs/arm64-v8a"))
+    val root = rootProject.layout.projectDirectory
+    bridgeSources.from(root.dir("rust/src"), root.dir("rust/models"), root.file("rust/Cargo.toml"), root.file("rust/Cargo.lock"))
+    proresSources.from(listOf("klipp_prores.c", "prores_core.h", "exports.map", "build.sh").map { root.file("tools/ffmpeg/$it") })
 }
 tasks.matching { it.name == "preReleaseBuild" }.configureEach { dependsOn(checkNativeLibs) }
 

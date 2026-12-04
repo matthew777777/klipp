@@ -95,7 +95,7 @@ object FollowPerson {
     /** The clip's source time shown at the playhead [t] (inside the clip: the nearest of its frames). */
     private fun sourceAt(controller: ProjectController, clipId: Long, t: Float): Double? {
         val c = controller.find(clipId)?.first ?: return null
-        return c.sourceAt(t.toDouble().coerceIn(c.start, c.start + (c.duration - 0.04).coerceAtLeast(0.0)))
+        return c.sourceAt(t.toDouble().coerceIn(c.start, c.start + (c.duration - FRAME).coerceAtLeast(0.0)))
     }
 
     /** The picture at the playhead and the persons in it (run when the sheet opens, and again from "Look again"). */
@@ -150,7 +150,7 @@ object FollowPerson {
                 val q = controller.snapshot.sequence ?: return@launch
                 val plan = Reframe.plan(PersonFollow.centers(track), aspect, q.width, q.height, { t -> c.start + (t - c.sourceIn) / speed })
                     ?: error(Str.t(R.string.followperson_none))
-                controller.applyReframe(ch.clip, plan)
+                controller.applyReframe(ch.clip, plan, Str.t(R.string.followperson_title))
                 tracks[ch.clip] = track
                 // (followed through all of the clip, or lost on the way: said, so the rest can be done by hand)
                 val covered = if (hi - lo > 0.1) ((track.last().first - track.first().first) / (hi - lo)).coerceIn(0.0, 1.0) else 1.0

@@ -112,10 +112,40 @@ object AudioPlanner {
 }
 
 /**
+ * A clip's volume while it is being dragged (its slider, or its volume line in the timeline): heard on that clip alone.
+ * It was the whole mix's volume – every track went down with it, and raising it couldn't be heard (a player's volume
+ * stops at 1) – while the change, once let go, was the clip's alone. Heard as an effect slider's change is: after the
+ * sound already read ahead.
+ *
+ * Only the interactive preview reads it – through [provider], handed to its composition (CompositionBuilder's
+ * `liveLevel`). An export or any other render is built without one and never reads this. The drag belongs to a
+ * project: clip ids are a project's own, so another project's clip with the same id is never changed by it.
+ */
+object LiveLevel {
+    private class Live(val project: String?, val clip: Long, val gain: Float)
+    @Volatile private var live: Live? = null
+
+    /** Clip [clip] of project [project] [db] louder (or quieter) than its own level for now; a null clip or dB: none. */
+    fun set(project: String?, clip: Long?, db: Float?) {
+        live = if (clip == null || db == null) null else Live(project, clip, Math.pow(10.0, db / 20.0).toFloat())
+    }
+
+    /** No clip is dragged (a gesture ended or was called off, the preview closed, another project opened). */
+    fun clear() { live = null }
+
+    /** The gain for clip [clip] of project [project]: 1 unless that very clip of that very project is dragged. */
+    fun gainFor(project: String?, clip: Long): Float = live?.takeIf { it.clip == clip && it.project == project }?.gain ?: 1f
+
+    /** What the preview's sounds read: the drag on [project]'s clips, [project] asked at every read (the open one). */
+    fun provider(project: () -> String?): (Long) -> Float = { clip -> gainFor(project(), clip) }
+}
+
+/**
  * Time-varying volume: the clip's level and fade ramps ([clip]) and/or the track's volume with
  * automation × master ([track]). Time is counted in output samples from the start of the piece; after a
  * seek the stream's position offset is used if it lies within the piece. With [meter] ≥ 0 the level
- * is measured after the volume (the mixer's meters).
+ * is measured after the volume (the mixer's meters). [live]: the interactive preview's dragged level per clip
+ * ([LiveLevel.provider]); null – an export, a render – reads none.
  */
 @OptIn(UnstableApi::class)
 class GainRampProcessor(
@@ -125,9 +155,14 @@ class GainRampProcessor(
     private val track: TrackSnap? = null,
     private val master: Float = 1f,
     private val meter: Int = -1,
+    private val live: ((Long) -> Float)? = null,
 ) : BaseAudioProcessor() {
     private var framesOut = 0L
     private var offsetUs = 0L
+
+    /** The clip the piece is of, and whether its level is applied here (tests). */
+    internal val clipId: Long get() = piece.clip
+    internal val appliesClipLevel: Boolean get() = clip
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT && inputAudioFormat.encoding != C.ENCODING_PCM_FLOAT) {
@@ -139,7 +174,7 @@ class GainRampProcessor(
     /** The volume at a time (seconds from the start of the piece). */
     fun gainAt(local: Double): Float {
         val t = piece.start + local
-        val c = if (clip) CompositionBuilder.dbToGain(piece.levelAt(t)) * piece.gain(t) else 1f
+        val c = if (clip) CompositionBuilder.dbToGain(piece.levelAt(t)) * piece.gain(t) * (live?.invoke(piece.clip) ?: 1f) else 1f
         val tr = if (track != null) CompositionBuilder.dbToGain(track.volumeAt(t)) * master else trackGain
         return c * tr
     }

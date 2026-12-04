@@ -23,8 +23,9 @@ import java.nio.ByteOrder
 import java.util.concurrent.ArrayBlockingQueue
 
 /**
- * Klipp Lab: develops a MotionCam .mcraw into an S-Log3 / S-Gamut3.Cine clip (10-bit HEVC, BT.2020, limited range) that
- * Klipp then edits like any log clip (its default input, "Sony S-Log3 / S-Gamut3.Cine": no setting to change).
+ * Develops RAW video – a MotionCam .mcraw, a Rawr .rraw or a folder of DNGs, each read through its [RawLib] – into a log
+ * clip (10-bit HEVC, BT.2020, limited range) that Klipp then edits like any log clip – S-Log3 / S-Gamut3.Cine by default
+ * (OpenDRT's default input: no setting to change), or another log Klipp reads.
  *
  * Per frame, on the GPU: the frame's own black level, the lens shading map (MotionCam doesn't bake it in), the as-shot
  * white balance, a Malvar–He–Cutler demosaic, the camera's ForwardMatrix1 (ColorMatrix1 when there is none) to XYZ, Bradford
@@ -45,8 +46,7 @@ object McrawConvert {
      * Rounded to one-third stops, 100–3200. null = the file could not be read. Blocking.
      */
     fun autoEi(ctx: Context, src: Uri): Int? {
-        val lib = RawLib.of(ctx, src)
-        if (!lib.available) return null
+        val lib = RawLib.of(ctx, src)?.takeIf { it.available } ?: return null
         val source = lib.openSource(ctx, src) ?: return null
         val h = source.h
         try {
@@ -57,7 +57,7 @@ object McrawConvert {
             val w = ff.getInt("width"); val hh = ff.getInt("height")
             val buf = ByteBuffer.allocateDirect(w * hh * 2).order(ByteOrder.LITTLE_ENDIAN)
             val meta = lib.decodeTo(h, n / 2, buf)?.let { JSONObject(it) } ?: return null
-            val blackMax = (c.optJSONArray("blackLevel")?.let { a -> (0 until a.length()).maxOf { a.getDouble(it) } } ?: 0.0).toInt() + 1
+            val blackMax = (c.optJSONArray("blackLevel")?.let { a -> (0 until a.length()).maxOfOrNull { a.getDouble(it) } } ?: 0.0).toInt() + 1
             val empty = lib.emptyBottomRows(h, blackMax)
             val ch = if (empty >= hh / 20) hh - empty else hh
             val black = meta.optJSONArray("dynamicBlackLevel") ?: c.optJSONArray("blackLevel") ?: JSONArray(listOf(0, 0, 0, 0))
@@ -97,15 +97,13 @@ object McrawConvert {
      * made for the export.
      */
     /**
-     * [outFile]: the clip goes there (the app's own storage, see McrawStore17u) instead of Movies/Klipp Lab. [ei]: the
-     * EI to develop at (else the picker's setting).
+     * Develops [src] into [outFile] (written as .part, renamed when done) at [ei] (≤ 0: Auto, see [autoEi]) into [out].
+     * Klipp Lab: [outFile] null = Movies/Klipp Lab (the MCRAW test), [ei] null = the RAW tab's EI; [camWb] white balance
+     * already in a develop (camera gains over as shot, see [Result.camWb]); [liveWb] white balance to bake in on top
+     * (gains on a log gamut's primaries: gamut key, gains - as the clip's input).
      */
-    fun convert(ctx: Context, src: Uri, draft: Boolean = false, outFile: java.io.File? = null, ei: Int? = null,
-                out: String = OpenDrt.Input.SLOG3.key,
-                /** White balance already in a develop: camera gains over as shot (see [Result.camWb]). */
-                camWb: FloatArray? = null,
-                /** White balance to bake in on top: gains on a log gamut's primaries (gamut key, gains) – as the clip's input. */
-                liveWb: Pair<String, FloatArray>? = null,
+    fun convert(ctx: Context, src: Uri, outFile: java.io.File?, ei: Int?, out: String = OpenDrt.Input.SLOG3.key,
+                draft: Boolean = false, high: Boolean = false, camWb: FloatArray? = null, liveWb: Pair<String, FloatArray>? = null,
                 progress: (Float) -> Unit): Result {
         val outIn = OpenDrt.Input.of(out)
         // Klipp Lab: the develop runs below the app's own threads (decoding, sound and drawing alike), so the app stays
@@ -113,21 +111,22 @@ object McrawConvert {
         val myTid = android.os.Process.myTid()
         val oldPriority = runCatching { android.os.Process.getThreadPriority(myTid) }.getOrDefault(0)
         runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND) }
-        try { return convert0(ctx, src, draft, outFile, ei, outIn, camWb, liveWb, progress) }
+        try { return convert0(ctx, src, draft, outFile, ei, outIn, high, camWb, liveWb, progress) }
         finally { runCatching { android.os.Process.setThreadPriority(myTid, oldPriority) } }
     }
 
     private fun convert0(ctx: Context, src: Uri, draft: Boolean, outFile: java.io.File?, ei: Int?, outIn: OpenDrt.Input,
-                         camWb: FloatArray?, liveWb: Pair<String, FloatArray>?, progress: (Float) -> Unit): Result {
+                         high: Boolean, camWb: FloatArray?, liveWb: Pair<String, FloatArray>?, progress: (Float) -> Unit): Result {
         val tCall = System.nanoTime()
         val log = StringBuilder()
-        fun line(s: String) { log.append(s).append('\n') }
-        val lib = RawLib.of(ctx, src)
+        // (the sound thread writes here too)
+        fun line(s: String) { synchronized(log) { log.append(s).append('\n') } }
+        val lib = RawLib.of(ctx, src) ?: return Result(null, "Not a RAW video Klipp develops (MCRAW, RRAW or a DNG folder)", "")
         if (!lib.available) return Result(null, "RAW library not loaded", "")
         val name = runCatching {
             ctx.contentResolver.query(src, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
         }.getOrNull() ?: "mcraw"
-        val source = lib.openSource(ctx, src) ?: return Result(null, "Could not open it as RAW video (MCRAW, CRAW or a DNG folder)", "")
+        val source = lib.openSource(ctx, src) ?: return Result(null, "Could not open it as RAW video (MCRAW, RRAW or a DNG folder)", "")
         val h = source.h
         var outUri: Uri? = null
         try {
@@ -143,7 +142,7 @@ object McrawConvert {
             // Klipp Lab: the phone's orientation while shooting - the file is tagged to be turned (the pixels stay as the
             // sensor gives them), see Mcraw.rotationOf
             // (or the turn chosen in the picker's Rotation when the clip was imported)
-            val rotSet = se.gendut.klipp.McrawFolder17u.rotFor(ctx, src)
+            val rotSet = se.gendut.klipp.McrawFolder.rotFor(ctx, src)
             val rotation = rotSet ?: Mcraw.rotationOf(c, ff)
             if (rotation != 0 || rotSet != null) line("rotation: $rotation°" + if (rotSet != null) " (set at import)" else " (orientation ${ff.optInt("orientation")}, sensor ${c.optInt("sensorOrientation", 90)})")
             info.optJSONObject("dng")?.let { d -> line("DNG folder: ${d.optInt("missing")} of $n frames missing in the recording (repeated), ${d.optInt("bits")}-bit, ${d.optDouble("frameRate")} fps tag") }
@@ -152,6 +151,7 @@ object McrawConvert {
             // all at the black level with no noise, are left out – the clip is the picture's own height
             val blackMax = (c.optJSONArray("blackLevel")?.let { a -> (0 until a.length()).maxOf { a.getDouble(it) } } ?: 0.0).toInt() + 1
             val probeBuf = ByteBuffer.allocateDirect(w * hh * 2)
+            info.optJSONObject("dng")?.let { d -> line("DNG folder: ${d.optInt("missing")} of $n frames missing in the recording (repeated), ${d.optInt("bits")}-bit, ${d.optDouble("frameRate")} fps tag") }
             val empty = if (lib.decodeTo(h, n / 2, probeBuf) != null) lib.emptyBottomRows(h, blackMax) else 0
             val ch = if (empty >= hh / 20) ((hh - empty) / 16 * 16).coerceAtLeast(16) else hh
             if (ch != hh) line("picture height: $ch of $hh (the rest is padding)")
@@ -159,11 +159,14 @@ object McrawConvert {
             // the encoder's size: the picture's own, else the largest of the same shape it takes
             val (ow, oh, codecName) = (if (draft) pickSize(w / 2, ch / 2, fps) else pickSize(w, ch, fps)) ?: return Result(null, "No HEVC 10-bit encoder for this size", log.toString())
             line("encoder: $codecName  ${ow}x$oh")
-            val bitrate = (ow.toLong() * oh * fps * 0.25).toLong().coerceIn(20_000_000L, 400_000_000L).toInt()
+            // Standard: 0.25 bit a pixel; High: 1.6 times that (cleaner gradients, bigger files) up to the encoder's own top
+            val standard = (ow.toLong() * oh * fps * 0.25).toLong().coerceIn(20_000_000L, 400_000_000L)
+            val top = ((EncoderCaps.maxMbps(MediaFormat.MIMETYPE_VIDEO_HEVC) ?: 160.0) * 1e6).toLong()
+            val bitrate = (if (high) maxOf(standard, minOf((standard * 1.6).toLong(), top)) else standard).toInt()
             line("bitrate: ${bitrate / 1_000_000} Mb/s")
 
             val tAuto = System.nanoTime()
-            val eiSet = (ei ?: se.gendut.klipp.McrawFolder17u.ei(ctx)).takeIf { it > 0 }
+            val eiSet = (ei ?: se.gendut.klipp.McrawFolder.ei(ctx)).takeIf { it > 0 }
             val ei = eiSet ?: autoEi(ctx, src) ?: 800
             if (eiSet == null) line("auto EI: $ei in ${ms(System.nanoTime() - tAuto)} ms")
             line("developed at EI $ei (sensor clip ${"%.1f".format(headroom(ei))} stops over 18 % grey)")
@@ -218,7 +221,7 @@ object McrawConvert {
             // One decode thread was the limit (13 ms a frame, 21-27 ms with other work running). Buffers: each thread
             // holds at most one queued and one being decoded, plus the one being drawn.
             class Frame(val index: Int, val buf: ByteBuffer, val meta: JSONObject?)
-            val READERS = readerCount(draft, lib === Craw17u || lib === DngSeq17u || lib === Rraw17u)
+            val READERS = readerCount(draft, lib.heavyFrames)
             val nBuf = READERS * 2 + 1
             val free = ArrayBlockingQueue<ByteBuffer>(nBuf).apply { repeat(nBuf) { add(ByteBuffer.allocateDirect(bytes).order(ByteOrder.LITTLE_ENDIAN)) } }
             val readyQ = List(READERS) { ArrayBlockingQueue<Frame>(1) }
@@ -384,12 +387,11 @@ object McrawConvert {
     private fun ms(ns: Long) = ns / 1_000_000
 
     /**
-     * Klipp Lab: threads decoding the .mcraw's frames (each with its own handle). Two for the full develop (its GPU
-     * side is the limit, ~15 ms a frame); three for the quick one, which waited for the decode (16 ms a frame each).
+     * Threads decoding the frames (each with its own handle). Two for the full develop of a .mcraw (its GPU side is the
+     * limit, ~15 ms a frame); three for the quick one, which waited for the decode (16 ms a frame each), and for the
+     * formats whose frames take longer to read ([RawLib.heavyFrames]: lossless JPEG tiles, a DNG file a frame).
      */
-    // (Klipp Lab: a .CRAW frame takes ~50 ms to decode, against MotionCam's ~20: its full develop waited 15 ms a frame
-    // for decoded frames on 2 readers, so it gets 3; a DNG frame - a 16 MB file read whole - too)
-    private fun readerCount(draft: Boolean, craw: Boolean = false) = if (draft || craw) 3 else 2
+    private fun readerCount(draft: Boolean, heavy: Boolean) = if (draft || heavy) 3 else 2
 
     /**
      * Klipp Lab: every develop adds its log to Android/data/<app>/files/mcraw_log.txt (newest last, kept under ~1 MB),
@@ -495,32 +497,81 @@ object McrawConvert {
      * 3×3 row-major: white-balanced camera RGB → the linear output gamut ([outToXyz], S-Gamut3.Cine by default; D65).
      * The rows are scaled so the camera's neutral stays neutral in a gamut with another white (ACES AP1).
      */
-    internal fun colorMatrix(c: JSONObject, ff: JSONObject, outToXyz: FloatArray = OpenDrt.M.SGAMUT3CINE_TO_XYZ): FloatArray {
-        val m = colorMatrix0(c, ff, outToXyz)
+    internal fun colorMatrix(c: JSONObject, ff: JSONObject, outToXyz: FloatArray = OpenDrt.M.SGAMUT3CINE_TO_XYZ): FloatArray =
+        cameraToOut(arr(c, "forwardMatrix1"), arr(c, "colorMatrix1"), arr(ff, "asShotNeutral"), outToXyz)
+
+    /**
+     * 3×3 row-major: white-balanced camera RGB → the linear output gamut ([outToXyz]; D65). With a real forward matrix
+     * [fm] (white-balanced camera → XYZ D50, DNG's ForwardMatrix1): it, then Bradford D50 → D65. Without one – or with
+     * the sRGB placeholder some phones write ([isPlaceholderForwardMatrix]) – the colour matrix [cm] (XYZ → camera, DNG's
+     * ColorMatrix1) inverted, the [neutral] (as-shot, camera RGB) as the white, Bradford from that white to D65. The rows
+     * are then scaled so the camera's neutral stays neutral in a gamut with another white (ACES AP1).
+     */
+    internal fun cameraToOut(fm: FloatArray?, cm: FloatArray?, neutral: FloatArray?, outToXyz: FloatArray): FloatArray {
+        val m = cameraToOut0(fm, cm, neutral, outToXyz)
         val sums = FloatArray(3) { r -> m[r * 3] + m[r * 3 + 1] + m[r * 3 + 2] }
         if (sums.any { it <= 1e-6f }) return m
         return FloatArray(9) { i -> m[i] * sums[1] / sums[i / 3] }
     }
 
-    private fun colorMatrix0(c: JSONObject, ff: JSONObject, outToXyz: FloatArray): FloatArray {
-        val bradford = floatArrayOf( // D50 → D65
-            0.9555766f, -0.0230393f, 0.0631636f,
-            -0.0282895f, 1.0099416f, 0.0210077f,
-            0.0122982f, -0.0204830f, 1.3299098f)
-        val xyzToSg3 = inv(outToXyz)
-        val fm = arr(c, "forwardMatrix1")
-        if (fm != null && fm.size == 9 && fm.any { it != 0f }) return mul(xyzToSg3, mul(bradford, fm))
-        // no forward matrix: XYZ(D65) = inverse(ColorMatrix1) · neutral, scaled so the neutral maps to Y = 1
-        val cm = arr(c, "colorMatrix1") ?: return mul(xyzToSg3, OpenDrt.M.REC2020_TO_XYZ)
-        val neutral = arr(ff, "asShotNeutral") ?: floatArrayOf(1f, 1f, 1f)
-        val camToXyz = inv(cm)
-        val d = floatArrayOf(neutral[0], 0f, 0f, 0f, neutral[1], 0f, 0f, 0f, neutral[2])
-        val m = mul(camToXyz, d)
-        val y = m[3] + m[4] + m[5]
-        return mul(xyzToSg3, FloatArray(9) { m[it] / y })
+    private fun cameraToOut0(fm: FloatArray?, cm: FloatArray?, neutral: FloatArray?, outToXyz: FloatArray): FloatArray {
+        val xyzToOut = inv(outToXyz)
+        if (fm != null && fm.size == 9 && fm.any { it != 0f } && !isPlaceholderForwardMatrix(fm)) return mul(xyzToOut, mul(BRADFORD_D50_D65, fm))
+        // no (real) forward matrix: XYZ = inverse(ColorMatrix1) · neutral for the white, adapted to D65 and scaled so
+        // the neutral maps to Y = 1
+        val camToXyz = cm?.takeIf { it.size == 9 && kotlin.math.abs(det(it)) > 1e-9f }?.let { inv(it) } ?: return mul(xyzToOut, OpenDrt.M.REC2020_TO_XYZ)
+        val n = neutral?.takeIf { it.size >= 3 && it.all { v -> v > 0f } } ?: floatArrayOf(1f, 1f, 1f)
+        val m = mul(camToXyz, floatArrayOf(n[0], 0f, 0f, 0f, n[1], 0f, 0f, 0f, n[2]))
+        val white = FloatArray(3) { r -> m[r * 3] + m[r * 3 + 1] + m[r * 3 + 2] }
+        val adapted = if (white.all { it > 1e-6f }) mul(bradford(white, D65), m) else m
+        val y = adapted[3] + adapted[4] + adapted[5]
+        if (y <= 1e-6f) return mul(xyzToOut, OpenDrt.M.REC2020_TO_XYZ)
+        return mul(xyzToOut, FloatArray(9) { adapted[it] / y })
+    }
+
+    /**
+     * The forward matrix is only sRGB → XYZ D50 (Bradford), what some phones write instead of a calibration (the
+     * OnePlus 12 does): it says the white-balanced camera already is sRGB – no colour correction at all, wrong colours –
+     * while their colour matrices are calibrated. Such a forward matrix is ignored and the colour matrix used, as DNG
+     * does without one. Compared with its rows scaled so (1, 1, 1) maps to D50, as DNG normalizes forward matrices.
+     */
+    internal fun isPlaceholderForwardMatrix(fm: FloatArray): Boolean {
+        if (fm.size != 9) return false
+        for (r in 0 until 3) {
+            val s = fm[r * 3] + fm[r * 3 + 1] + fm[r * 3 + 2]
+            if (kotlin.math.abs(s) < 1e-6f) return false
+            for (k in 0 until 3) if (kotlin.math.abs(fm[r * 3 + k] * D50[r] / s - SRGB_TO_XYZ_D50[r * 3 + k]) >= 0.03f) return false
+        }
+        return true
+    }
+
+    /** sRGB → XYZ D50 (Bradford-adapted), the placeholder forward matrix. */
+    private val SRGB_TO_XYZ_D50 = floatArrayOf(
+        0.4360747f, 0.3850649f, 0.1430804f,
+        0.2225045f, 0.7168786f, 0.0606169f,
+        0.0139322f, 0.0971045f, 0.7141733f)
+    private val D50 = floatArrayOf(0.9642f, 1f, 0.8249f)
+    private val D65 = floatArrayOf(0.95047f, 1f, 1.08883f)
+    private val BRADFORD_D50_D65 = floatArrayOf(
+        0.9555766f, -0.0230393f, 0.0631636f,
+        -0.0282895f, 1.0099416f, 0.0210077f,
+        0.0122982f, -0.0204830f, 1.3299098f)
+    private val BRADFORD = floatArrayOf(
+        0.8951f, 0.2664f, -0.1614f,
+        -0.7502f, 1.7135f, 0.0367f,
+        0.0389f, -0.0685f, 1.0296f)
+
+    /** Bradford chromatic adaptation (XYZ → XYZ) from the white [src] to the white [dst] (XYZ). */
+    private fun bradford(src: FloatArray, dst: FloatArray): FloatArray {
+        fun lms(v: FloatArray) = FloatArray(3) { r -> BRADFORD[r * 3] * v[0] + BRADFORD[r * 3 + 1] * v[1] + BRADFORD[r * 3 + 2] * v[2] }
+        val s = lms(src); val d = lms(dst)
+        val scale = floatArrayOf(d[0] / s[0], 0f, 0f, 0f, d[1] / s[1], 0f, 0f, 0f, d[2] / s[2])
+        return mul(inv(BRADFORD), mul(scale, BRADFORD))
     }
 
     private fun mul(a: FloatArray, b: FloatArray) = FloatArray(9) { i -> val r = i / 3; val k = i % 3; a[r * 3] * b[k] + a[r * 3 + 1] * b[3 + k] + a[r * 3 + 2] * b[6 + k] }
+
+    private fun det(m: FloatArray) = m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) + m[2] * (m[3] * m[7] - m[4] * m[6])
     /**
      * Klipp Lab: the white balance on the camera's channels, before the demosaic and the neutral highlight clip (so
      * clipped highlights stay white): [base] (a develop's) times the gains [live] sets on a log gamut's primaries,
@@ -691,6 +742,10 @@ object McrawConvert {
                 GLES30.glTexSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, 0, sw, sh, GLES30.GL_RGBA, GLES30.GL_FLOAT, data)
                 GLES30.glUniform1i(loc("useShade"), 1)
                 GLES30.glUniform2i(loc("grid"), sw, sh)
+                // Klipp Lab: a map over another area than the stored frame (Rawr's .rraw)
+                val so = meta.optJSONArray("lensShadingMapOrigin"); val ss = meta.optJSONArray("lensShadingMapSpan")
+                GLES30.glUniform2f(loc("shadeOrigin"), so?.optDouble(0, 0.0)?.toFloat() ?: 0f, so?.optDouble(1, 0.0)?.toFloat() ?: 0f)
+                GLES30.glUniform2f(loc("shadeSpan"), ss?.optDouble(0, 0.0)?.toFloat() ?: 0f, ss?.optDouble(1, 0.0)?.toFloat() ?: 0f)
             } else GLES30.glUniform1i(loc("useShade"), 0)
 
             GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
@@ -770,6 +825,8 @@ uniform ivec4 colorAt;
 uniform ivec4 shadeAt;
 uniform ivec2 size;   // the picture (rows from the top)
 uniform ivec2 full;   // the whole frame: the lens shading map covers it
+uniform vec2 shadeOrigin;   // Klipp Lab: the stored frame's place in the area the map covers (a .rraw's crop)
+uniform vec2 shadeSpan;     // and that area's size (0: the whole frame)
 uniform ivec2 grid;
 uniform int useShade;
 uniform int draft;
@@ -791,7 +848,8 @@ float atf(vec4 v, int i) { return i == 0 ? v.x : i == 1 ? v.y : i == 2 ? v.z : v
 // the lens shading gains of the four map channels at pixel p (bilinear on the grid); 1 without a map
 vec4 shading4(ivec2 p) {
     if (useShade == 0) return vec4(1.0);
-    vec2 g = (vec2(p) + 0.5) / vec2(full) * vec2(grid - 1);
+    vec2 sp = shadeSpan.x > 0.0 ? shadeSpan : vec2(full);
+    vec2 g = (vec2(p) + shadeOrigin + 0.5) / sp * vec2(grid - 1);
     ivec2 g0 = clamp(ivec2(floor(g)), ivec2(0), grid - 1);
     ivec2 g1 = min(g0 + 1, grid - 1);
     vec2 f = g - vec2(g0);

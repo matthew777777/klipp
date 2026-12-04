@@ -24,32 +24,36 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import se.gendut.klipp.engine.McrawStore17u
+import se.gendut.klipp.engine.McrawStore
 import se.gendut.klipp.engine.OpenDrt
 
 /**
  * Klipp Lab: the RAW settings of a MotionCam clip, in Color → the clip's input (the EI chip). The clip on the timeline
- * is a develop of its .mcraw (see McrawStore17u); the EI it was developed at and its output (log curve and gamut) can
+ * is a develop of its .mcraw (see McrawStore); the EI it was developed at and its output (log curve and gamut) can
  * be changed at any time: the .mcraw is developed again in the background and the clip switches to the new develop
  * when it is done (same length, the grade stays), with the clip's input set to the new curve. White balance and the
  * rated EI above stay live, on top of the develop.
  */
+/** A develop EI picked but not developed yet, per clip: kept when the panel is left and opened again (the live rating
+ *  it set stays in the grade, so the chip must too). */
+private val pendingEi = androidx.compose.runtime.mutableStateMapOf<Long, Int>()
+
 @Composable
 fun McrawRawSection17u(gs: GradeState, clips: List<ColorClip>, current: ColorClip) {
     val ctx = LocalContext.current
-    val info by produceState<McrawStore17u.Info?>(null, current.uri, McrawStore17u.revision) {
-        value = withContext(Dispatchers.IO) { McrawStore17u.infoOf(ctx, current.uri) }
+    val info by produceState<McrawStore.Info?>(null, current.uri, McrawStore.revision) {
+        value = withContext(Dispatchers.IO) { McrawStore.infoOf(ctx, current.uri) }
     }
     val i = info ?: return
     // 0 = Auto
-    var ei by remember(i) { mutableStateOf(if (i.auto) 0 else i.ei) }
+    var ei by remember(i) { mutableStateOf(pendingEi[current.id] ?: if (i.auto) 0 else i.ei) }
     var out by remember(i) { mutableStateOf(i.out) }
     var msg by remember { mutableStateOf<String?>(null) }
-    val working = McrawStore17u.working
+    val working = McrawStore.working
     // (a .CRAW goes through the same develop: Cinematic RAW Studio's)
     val craw = i.name.endsWith(".craw", ignoreCase = true)
     // (and a folder of DNG frames: PhotonCamera's raw video, CinemaDNG)
-    val rraw = se.gendut.klipp.engine.Rraw17u.isRraw(i.name)
+    val rraw = i.name.endsWith(".rraw", ignoreCase = true)
     val dng = !craw && !rraw && !i.name.endsWith(".mcraw", ignoreCase = true)
     val title = if (craw) "Cinematic RAW" else if (dng) "DNG RAW" else if (rraw) "Rawr RAW" else "MotionCam RAW"
     Text(title, color = K.OnSurfaceVar, fontSize = 13.sp, fontWeight = FontWeight.Bold,
@@ -61,8 +65,9 @@ fun McrawRawSection17u(gs: GradeState, clips: List<ColorClip>, current: ColorCli
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         // Klipp Lab: an EI shows at once, as a live rating on the develop (as a cinema camera's EI on S-Log3); Develop
         // then puts it into the file, from the RAW
-        for (v in McrawFolder17u.EIS) ToggleChip(if (v == 0) "Auto" + (if (i.auto) " (${i.ei})" else "") else "$v", ei == v, {
+        for (v in McrawFolder.EIS) ToggleChip(if (v == 0) "Auto" + (if (i.auto) " (${i.ei})" else "") else "$v", ei == v, {
             ei = v
+            if (v == (if (i.auto) 0 else i.ei)) pendingEi.remove(current.id) else pendingEi[current.id] = v
             val g = gs.of(current.id)
             gs.set(current.id, settle(g, i.ei, i.out, if (v == 0) 0 else v))
         }, Modifier.testTag("raw:ei$v"), help = "Develop at EI" to Help17uText.EI)
@@ -81,20 +86,25 @@ fun McrawRawSection17u(gs: GradeState, clips: List<ColorClip>, current: ColorCli
     val liveWb = gs.of(current.id).ei?.takeIf { it.hasWb }
     val changed = (if (ei == 0) !i.auto else ei != i.ei || i.auto) || out != i.out || liveWb != null
     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(working ?: msg ?: if (liveWb != null) "Develop puts the white balance into the develop" else if (changed) "Not developed yet" else "",
-            color = K.OnSurfaceVar, fontSize = 12.sp, modifier = Modifier.weight(1f).padding(start = 8.dp))
-        FlatTextButton(onClick = {
-            val old = current.uri ?: return@FlatTextButton
+        // a picked EI only shows as a live rating until Develop: said in the accent, with Develop filled, so it is not missed
+        val hint = working == null && msg == null && changed
+        Text(working ?: msg ?: if (liveWb != null) "Develop puts the white balance into the develop" else if (changed) "Preview only - tap Develop to put it into the file" else "",
+            color = if (hint) K.Primary else K.OnSurfaceVar, fontSize = 12.sp, modifier = Modifier.weight(1f).padding(start = 8.dp))
+        val develop: () -> Unit = develop@{
+            val old = current.uri ?: return@develop
             val ids = clips.filter { it.uri == old }.map { it.id }.ifEmpty { listOf(current.id) }
             val newEi = ei; val newOut = out
             msg = null
-            McrawStore17u.redevelop(ctx, old, i, newEi, newOut, liveWb?.let { it.input to it.wbGains() }) { uri, summary ->
+            McrawStore.redevelop(ctx, old, i, newEi, newOut, liveWb?.let { it.input to it.wbGains() }) { uri, summary ->
                 if (uri == null) { msg = "Not developed: ${summary.lineSequence().firstOrNull() ?: ""}"; return@redevelop }
-                msg = "Developed at ${McrawFolder17u.eiLabel(newEi)} into ${OpenDrt.Input.of(newOut).label}"
+                ids.forEach { pendingEi.remove(it) }
+                msg = "Developed at ${McrawFolder.eiLabel(newEi)} into ${OpenDrt.Input.of(newOut).label}"
                 // the clip's input follows the develop: its curve, and the EI it was shot at (the rating stays)
                 gs.setAll(ids.associateWith { id -> followDevelop(gs.of(id), newEi, newOut, bakedWb = liveWb != null) })
             }
-        }, enabled = changed && working == null, modifier = Modifier.testTag("raw:develop")) { Text("Develop") }
+        }
+        if (hint) AccentButton({ develop() }, Modifier.testTag("raw:develop")) { Text("Develop") }
+        else FlatTextButton({ develop() }, enabled = changed && working == null, modifier = Modifier.testTag("raw:develop")) { Text("Develop") }
     }
 }
 
@@ -109,9 +119,9 @@ fun followRawDevelop17u(ctx: android.content.Context, gs: GradeState, clips: Lis
     if (ts.isEmpty()) return
     val app = ctx.applicationContext
     kotlinx.coroutines.CoroutineScope(Dispatchers.Main).launch {
-        val si = withContext(Dispatchers.IO) { McrawStore17u.infoOf(app, src) } ?: return@launch
+        val si = withContext(Dispatchers.IO) { McrawStore.infoOf(app, src) } ?: return@launch
         val infos = withContext(Dispatchers.IO) {
-            ts.mapNotNull { it.uri }.distinct().mapNotNull { u -> McrawStore17u.infoOf(app, u)?.let { u to it } }
+            ts.mapNotNull { it.uri }.distinct().mapNotNull { u -> McrawStore.infoOf(app, u)?.let { u to it } }
         }
         if (infos.isEmpty()) return@launch
         // the exposure the source clip shows: its rating, else the EI it was developed at; a source left at Auto (no
@@ -128,11 +138,11 @@ fun followRawDevelop17u(ctx: android.content.Context, gs: GradeState, clips: Lis
         // made in the raw), switching when done - the rating then equals the develop's EI: no live change left
         val jobs = infos.filter { (_, t) -> (if (srcAuto) !t.auto else t.auto || t.ei != want) || t.out != si.out }
         if (jobs.isEmpty()) return@launch
-        McrawStore17u.redevelopMany(app, jobs, want, si.out) { old, new ->
+        McrawStore.redevelopMany(app, jobs, want, si.out) { old, new ->
             if (new == null) return@redevelopMany
             val ids = clips.filter { it.uri == old }.map { it.id }
             kotlinx.coroutines.CoroutineScope(Dispatchers.Main).launch {
-                val ni = withContext(Dispatchers.IO) { McrawStore17u.infoOf(app, new) }
+                val ni = withContext(Dispatchers.IO) { McrawStore.infoOf(app, new) }
                 val shot = ni?.ei ?: want
                 gs.setAll(ids.associateWith { id -> settle(gs.of(id), shot, si.out, if (srcAuto) 0 else want) })
             }
@@ -169,7 +179,7 @@ private fun followDevelop(g: se.gendut.klipp.engine.ClipGrade, ei: Int, out: Str
 fun mcrawHlgGrades17u(ctx: android.content.Context, clips: List<Pair<Long, android.net.Uri?>>, gs: GradeState, keepLuts: Boolean = false): Map<Long, se.gendut.klipp.engine.ClipGrade> {
     val out = LinkedHashMap<Long, se.gendut.klipp.engine.ClipGrade>()
     for ((id, uri) in clips) {
-        val info = McrawStore17u.infoOf(ctx, uri) ?: continue
+        val info = McrawStore.infoOf(ctx, uri) ?: continue
         val g = gs.of(id)
         if (g.hlgReady) continue
         // a whole film renders the picture itself: OpenDRT after it is left out (ClipGrade.afterFilm) - adding one

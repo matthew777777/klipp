@@ -296,6 +296,7 @@
     <string name="realmode_mark_out">Markera ut</string>
     <string name="realmode_insert">Infoga</string>
     <string name="realmode_overwrite">Skriv över</string>
+    <string name="realmode_edit_target">Till %1$s · tryck på ett spårnamn i tidslinjen för att välja ett annat</string>
     <string name="realmode_exporting">Exporterar</string>
     <plurals name="projectsscreen_proxy_progress">
         <item quantity="one">Pågår: %1$d fil(er).</item>
@@ -347,6 +348,14 @@
     </plurals>
     <string name="medialibrary_allow_videos">Ge åtkomst till videor</string>
     <string name="medialibrary_find_in_folder">Hitta i mapp</string>
+    <string name="medialibrary_relink_doubt_title">Inte samma fil</string>
+    <plurals name="medialibrary_relink_doubt_text">
+        <item quantity="one">”%2$s” i mappen är en annan fil än den projektet gjordes med. Länka den bara om det är samma tagning – till exempel en konverterad kopia.</item>
+        <item quantity="other">Mappen har %1$d filer som heter ”%2$s”, ingen av dem den projektet gjordes med. Länka en bara om det är samma tagning – till exempel en konverterad kopia.</item>
+    </plurals>
+    <string name="medialibrary_relink_doubt_project">I projektet: %1$s</string>
+    <string name="medialibrary_relink_doubt_link">Länka %1$s</string>
+    <string name="medialibrary_relink_doubt_leave">Låt den saknas</string>
     <string name="medialibrary_missing_badge">Saknas</string>
     <string name="settings_render_auto">Rendera automatiskt (alla projekt)</string>
     <string name="settings_delete_renders_all">Ta bort renderingar (alla projekt)</string>
@@ -477,4 +486,9 @@
     <string name="projectsscreen_clips_fit">Passa in (svarta kanter)</string>
     <string name="projectsscreen_clips_title">Klipp i rutan</string>
     <string name="projectsscreen_clips_hint">Gäller alla klipp, också de du lägger till senare. Ett klipp du skalar för hand behåller sin egen storlek.</string>
+    <string name="exportui_hdr_format">HDR-format</string>
+    <string name="exportui_hdr_format_hevc">HEVC</string>
+    <string name="exportui_hdr_format_dv">Dolby Vision 8.4</string>
+    <string name="exportui_note_dv">Dolby Vision profil 8.4: samma HLG-bild, kodad av telefonens Dolby Vision-kodare, som gör den dynamiska metadatan från de exporterade bildrutorna – så klippta och graderade klipp får metadata som stämmer med det som finns i filen. Spelas som HLG där Dolby Vision saknas.</string>
+    <string name="exportplan_dv_none">Telefonen har ingen Dolby Vision-kodare – exporterar HEVC.</string>
 </resources>

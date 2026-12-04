@@ -72,7 +72,7 @@ fun McrawProbeRow(ctx: Context) {
                     result = null; converting = true; progress = 0f
                     scope.launch {
                         converted = withContext(Dispatchers.Default) {
-                            se.gendut.klipp.engine.McrawConvert.convert(ctx, uri) { progress = it }.also { r ->
+                            se.gendut.klipp.engine.McrawConvert.convert(ctx, uri, java.io.File(ctx.getExternalFilesDir(null), "mcraw_convert.mp4"), 800) { progress = it }.also { r ->
                                 runCatching { java.io.File(ctx.getExternalFilesDir(null), "mcraw_convert.txt").writeText(r.summary + "\n" + r.log) }
                             }
                         }
@@ -85,7 +85,7 @@ fun McrawProbeRow(ctx: Context) {
                     result = null; converting = true; progress = 0f
                     scope.launch {
                         converted = withContext(Dispatchers.Default) {
-                            se.gendut.klipp.engine.McrawConvert.convert(ctx, uri, draft = true) { progress = it }.also { r ->
+                            se.gendut.klipp.engine.McrawConvert.convert(ctx, uri, java.io.File(ctx.getExternalFilesDir(null), "mcraw_convert.mp4"), 800, draft = true) { progress = it }.also { r ->
                                 runCatching { java.io.File(ctx.getExternalFilesDir(null), "mcraw_convert.txt").writeText(r.summary + "\n" + r.log) }
                             }
                         }
@@ -126,7 +126,7 @@ fun Storage17uRows(ctx: Context) {
     var mcraw by remember { mutableStateOf(0L) }
     var rev by remember { mutableStateOf(0) }
     var ask by remember { mutableStateOf(false) }
-    androidx.compose.runtime.LaunchedEffect(rev, se.gendut.klipp.engine.McrawStore17u.revision) { mcraw = withContext(Dispatchers.IO) { se.gendut.klipp.engine.McrawStore17u.bytes(ctx) } }
+    androidx.compose.runtime.LaunchedEffect(rev, se.gendut.klipp.engine.McrawStore.revision) { mcraw = withContext(Dispatchers.IO) { se.gendut.klipp.engine.McrawStore.bytes(ctx) } }
     Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text("RAW develops (MotionCam, Cinematic RAW)", color = K.OnSurface, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
@@ -145,7 +145,7 @@ fun Storage17uRows(ctx: Context) {
             FlatTextButton(onClick = {
                 ask = false
                 scope.launch {
-                    withContext(Dispatchers.IO) { se.gendut.klipp.engine.McrawStore17u.clearAll(ctx) }
+                    withContext(Dispatchers.IO) { se.gendut.klipp.engine.McrawStore.clearAll(ctx) }
                     rev++
                 }
             }, modifier = Modifier.testTag("set:clearMcraw:yes")) { Text("Clear") }

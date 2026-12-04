@@ -46,7 +46,7 @@
   {
    "id": "tinydng-lj92",
    "component": "TinyDNG's lossless JPEG (LJ92) decoder (tiny_dng_ljpeg92_v2)",
-   "version": "as in the Rawr 17U fork (commit b00fa2b, third_party/lj92/UPSTREAM.md)",
+   "version": "as in the Rawr 17U fork (utalpt/rawr, commit b00fa2b), see third_party/lj92/SOURCE.md",
    "kind": "native",
    "category": "native",
    "origin": "https://github.com/syoyo/tinydng",
@@ -55,9 +55,9 @@
    "notices": [
     "third_party/lj92/LICENSE"
    ],
-   "included_in": "libklipp_rraw.so",
+   "included_in": "libklipp_raw.so",
    "status": "verified",
-   "notes": "Klipp Lab: decodes the tiles of Rawr's .rraw RAW video (app/src/main/cpp/rraw17u_jni.cpp). Taken as the Rawr 17U fork carries it (third_party/lj92/UPSTREAM.md)."
+   "notes": "Decodes the lossless JPEG tiles of Rawr's .rraw RAW video (app/src/main/cpp/rraw_jni.cpp) and of compressed DNG frames (app/src/main/cpp/dng_jni.cpp). Unchanged."
   },
   {
    "id": "motioncam-decoder",
