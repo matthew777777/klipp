@@ -66,7 +66,7 @@ Its focus: **log video, RAW video and HDR** from phone cameras, graded and expor
 </details>
 
 <a id="opendrt-guide"></a>
-<details>
+<details open>
 <summary><b>🎨 OpenDRT: what it does and how to use it</b></summary>
 
 - **What it does:** log footage looks flat and grey on purpose. OpenDRT (Jed Smith's display transform) turns it into
