@@ -60,6 +60,11 @@ object AppPrefs {
     fun trackFaces(c: Context): Boolean = p(c).getBoolean("trackFaces", false)
     fun setTrackFaces(c: Context, on: Boolean) { p(c).edit().putBoolean("trackFaces", on).apply(); se.gendut.klipp.engine.WindowTracker.faces = on }
 
+    /** Klipp Lab: the curve of a Xiaomi log clip (see CameraLog.xiaomiInput) - "slog3" (George Kiarie's mod) or "milog" (stock). */
+    fun xiaomiLog(c: Context): se.gendut.klipp.engine.OpenDrt.Input =
+        se.gendut.klipp.engine.OpenDrt.Input.entries.firstOrNull { it.key == p(c).getString("xiaomiLog", null) } ?: se.gendut.klipp.engine.OpenDrt.Input.SLOG3
+    fun setXiaomiLog(c: Context, i: se.gendut.klipp.engine.OpenDrt.Input) { p(c).edit().putString("xiaomiLog", i.key).apply(); se.gendut.klipp.engine.CameraLog.xiaomiInput = i }
+
     /** Playhead locked in the center when the app starts. */
     fun centerDefault(c: Context): Boolean = p(c).getBoolean("centerPlayhead", false)
     fun setCenterDefault(c: Context, on: Boolean) { p(c).edit().putBoolean("centerPlayhead", on).apply() }
@@ -357,6 +362,12 @@ fun SettingsScreen(onClose: () -> Unit, onCenterDefault: (Boolean) -> Unit = {},
                 Opt(0, "OpenGL", stringResource(R.string.settings_tonemap_gl_hint), key = "tmGl"),
                 Opt(1, stringResource(R.string.settings_tonemap_codec), stringResource(R.string.settings_tonemap_codec_hint), enabled = android.os.Build.VERSION.SDK_INT >= 33, key = "tmCodec"),
             ), vp.hdrToneMap, "set:toneMap") { vp.setHdrToneMap(ctx, it) }
+            // Klipp Lab: the curve Xiaomi log clips start from (the file doesn't say whether George Kiarie's mod was on)
+            var xLog by remember { mutableStateOf(AppPrefs.xiaomiLog(ctx)) }
+            DropField(stringResource(R.string.settings17u_xiaomi_log), listOf(
+                Opt(se.gendut.klipp.engine.OpenDrt.Input.SLOG3, se.gendut.klipp.engine.OpenDrt.Input.SLOG3.label, stringResource(R.string.settings17u_xiaomi_log_mod), key = "xlogSlog3"),
+                Opt(se.gendut.klipp.engine.OpenDrt.Input.MILOG, se.gendut.klipp.engine.OpenDrt.Input.MILOG.label, stringResource(R.string.settings17u_xiaomi_log_stock), key = "xlogMilog"),
+            ), xLog, "set:xiaomiLog") { xLog = it; AppPrefs.setXiaomiLog(ctx, it) }
             Text(stringResource(R.string.settings_ten_bit_note), color = K.OnSurfaceVar, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
             // Klipp Lab: how fast this phone decodes MotionCam RAW (first step towards importing .mcraw)
             McrawProbeRow(ctx)

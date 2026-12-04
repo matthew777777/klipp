@@ -44,7 +44,7 @@ object Hdr17u {
     }.getOrNull()
 
     /** Klipp Lab: what a file's boxes say besides the colour: a Dolby Vision configuration, Xiaomi's log switch. */
-    data class Extra(val dolby: Boolean, val xiaomiLog: Boolean)
+    data class Extra(val dolby: Boolean, val xiaomiLog: Boolean, val gopro: OpenDrt.Input? = null)
 
     /** Blocking - the file's first and last 256 kB (the moov is at one end); cached with the rest. */
     fun extra(context: Context, uri: Uri): Extra {
@@ -54,6 +54,8 @@ object Hdr17u {
         val e = Extra(
             dolby = parts.any { b -> DV.any { find(b, it) >= 0 } },
             xiaomiLog = parts.any { b -> mdtaValue(b, "com.xiaomi.record_log") == 1 },
+            // Klipp Lab: a GoPro's colour profile in its GPMF box (GP-Log2)
+            gopro = parts.firstNotNullOfOrNull { b -> CameraLog.gopro(b) },
         )
         cache[k] = e
         return e

@@ -42,7 +42,8 @@ Its focus: **log video, RAW video and HDR** from phone cameras, graded and expor
 - ⏱️ **Standard frame rates** for phone clips (58.6 → 60)
 - 📤 **Export screen** with progress, time left and speed · clip count on the edit page
 - 📥 **Import:** Pictures, delete files from the phone, a picture on ProRes and CineForm cards, tags on the cards (the log curve the file names or Xiaomi's LOG, HLG / PQ, DOLBY VISION, 10-BIT, the codec) and a Log chip
-- 🎛️ **Insta360 I-Log** as an input (X6 and Luna): suggested for a clip from the X6 that says it's I-Log; a clip exported from Insta360's app is picked by hand
+- 🎛️ **Insta360 I-Log** as an input (X6 and Luna): suggested for a clip from the X6 that says it's I-Log; a clip exported from Insta360's app is picked by hand. Klipp Lab doesn't edit 360 video: reframe it to a flat video in Insta360's app first
+- 🎛️ **GoPro GP-Log2** (suggested for a clip straight from the camera) and **Xiaomi Mi-Log** as inputs · **Settings → Pipeline → Xiaomi LOG clips**: S-Log3 (George Kiarie's mod, default) or Mi-Log (stock camera)
 
 ### 📱 App
 
@@ -50,7 +51,7 @@ Its focus: **log video, RAW video and HDR** from phone cameras, graded and expor
 - 🖥️ **Full screen**, three interface sizes, resizable picture in landscape
 
 <details open>
-<summary><b>🎛️ Insta360 I-Log: how to</b> (tested with an X6)</summary>
+<summary><b>🎛️ Insta360 I-Log: how to</b> (tested with an X6 - flat video only, Klipp Lab doesn't edit 360 video)</summary>
 
 - Record in I-Log on the camera. Its files are 10-bit HEVC; their colour tags say BT.709 either way.
 - **InstaFrame clips** (the camera's own .mp4, copied off the camera or downloaded with Insta360's app): import them as
@@ -105,7 +106,8 @@ contributors (MIT), as the Rawr 17U fork uses it.
 CineForm decoded with FFmpeg's CineForm decoder (LGPL-2.1-or-later), added to Klipp's ProRes library.
 
 Methods (our own code, after published work): Malvar, He and Cutler's demosaic (2004); Kim et al.'s Planckian locus
-fit (2002); ITU-R BT.2100 (HLG) and BT.2408 (SDR in HLG); Insta360's I-Log White Paper (2026).
+fit (2002); ITU-R BT.2100 (HLG) and BT.2408 (SDR in HLG); Insta360's I-Log White Paper (2026); Xiaomi's Log Profile
+White Paper (2024); GoPro Labs' GP-Log2.
 
 </details>
 

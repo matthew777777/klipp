@@ -9,6 +9,23 @@ The fork's priority: log video, above all from George's camera mods for the Xiao
 other log profiles, HLG out); their Dolby Vision video next. All while staying a general video editor for any phone
 and any footage.
 
+## 0.23.0-alpha.7-17u.3
+
+Based on Klipp 0.23.0-alpha.7. Everything below was tested on a Xiaomi 17 Ultra.
+
+- Xiaomi Mi-Log as an input: the log of Xiaomi's own camera app (without George Kiarie's mod). Curve and BT.2020
+  primaries from Xiaomi's Log Profile White Paper (December 2024) - the same curve as Xiaomi's own Mi-Log DCTL.
+- Settings → Pipeline → Xiaomi LOG clips: the curve a Xiaomi log clip starts from (its EI chip, a new OpenDRT, film) -
+  S-Log3 for George Kiarie's camera mod (the default, as before) or Mi-Log for the stock camera. The file says it's
+  log, not which curve (stock and mod files carry the same tags), so it's picked here once.
+- GoPro GP-Log2 as an input: curve, exposure and Rec.2020 primaries from GoPro Labs' GP-Log2 page, matching GoPro's
+  own technical LUT for the MISSION 1. A clip straight from the camera names its colour profile, and Klipp Lab reads
+  it (tested with MISSION 1 Pro files): a GP-LOG2 tag on its import card, and its EI curve and a new OpenDRT start from
+  GP-Log2. A clip re-saved by another app (Gyroflow, GoPro Player) no longer names it: pick GoPro GP-Log2 by hand. Not
+  for the MAX2: its GP-Log is another curve. An 8K 4:3 clip is beyond a phone's video decoder.
+- README: Insta360 - Klipp Lab doesn't edit 360 video (.insv, two fisheye lenses); reframe it to a flat video in
+  Insta360's app first, then grade its I-Log here.
+
 ## 0.23.0-alpha.7-17u.2
 
 Based on Klipp 0.23.0-alpha.7. Everything below was tested on a Xiaomi 17 Ultra.

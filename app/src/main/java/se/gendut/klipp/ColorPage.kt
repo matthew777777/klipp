@@ -723,6 +723,11 @@ private fun NodeTools(
     val rawOut by produceState<String?>(null, current.uri) {
         value = withContext(Dispatchers.IO) {
             runCatching { se.gendut.klipp.engine.McrawStore17u.infoOf(ctx, current.uri)?.out }.getOrNull()
+                ?: current.uri?.let { u -> se.gendut.klipp.engine.Hdr17u.extra(ctx, u).gopro?.let { se.gendut.klipp.engine.CameraLog.remember(u, it); it.key } }
+                ?: current.uri?.takeIf { se.gendut.klipp.engine.Hdr17u.extra(ctx, it).xiaomiLog }?.let { u ->
+                    // Klipp Lab: a Xiaomi log clip - the curve picked in Settings → Pipeline (stock Mi-Log or the mod's S-Log3)
+                    se.gendut.klipp.engine.CameraLog.rememberXiaomi(u); se.gendut.klipp.engine.CameraLog.xiaomiInput.key
+                }
                 ?: current.uri?.let { u ->
                     // (an HDR clip - HLG / PQ - is 10-bit too, but not log)
                     // Klipp Lab: HDR read from the file's colour box too (a ProRes the phone can't read: MotionCam's HLG);

@@ -66,6 +66,11 @@ object OpenDrt {
         DLOG2("dlog2", "DJI D-Log2", 12, M.DGAMUT2_TO_XYZ),
         // Klipp Lab: Insta360's 10-bit I-Log (X6, Luna) - Insta360's I-Log White Paper (June 2026), BT.2020 primaries
         ILOG("ilog", "Insta360 I-Log", 13, M.REC2020_TO_XYZ),
+        // Klipp Lab: Xiaomi's Mi-Log (its camera app's log, before George Kiarie's camera mods' S-Log3) - Xiaomi's Log
+        // Profile White Paper (December 2024), as colour-science implements it; BT.2020 primaries
+        MILOG("milog", "Xiaomi Mi-Log", 14, M.REC2020_TO_XYZ),
+        // Klipp Lab: GoPro's GP-Log2 (GoPro Labs' GP-Log2 white paper: log base 600, Rec.2020 primaries)
+        GPLOG2("gplog2", "GoPro GP-Log2", 15, M.REC2020_TO_XYZ),
         SLOG3("slog3", "Sony S-Log3 / S-Gamut3.Cine", 8, M.SGAMUT3CINE_TO_XYZ),
         SLOG3SG("slog3sg", "Sony S-Log3 / S-Gamut3", 8, M.SGAMUT3_TO_XYZ),
         VLOG("vlog", "Panasonic V-Log", 7, M.VGAMUT_TO_XYZ),
@@ -279,6 +284,16 @@ object OpenDrt {
         // Klipp Lab: Insta360 I-Log (Insta360's I-Log White Paper, June 2026): a straight toe below code 0.154402, then
         // log10 - 0 % at 0.0905593 (code 93), 18 % at 0.422003 (432), 2200 % at 1.0 (of 1023)
         13 -> if (x < 0.154402f) (x - 0.09055934f) / 5.77837328f else exp10((x - 0.623992f) / 0.280055f) - 0.01f
+        // Klipp Lab: Xiaomi Mi-Log (Xiaomi's Log Profile White Paper, Dec 2024): Apple Log's form with Xiaomi's constants -
+        // a square toe below code 0.21899, then log2; 18 % at code 0.4534596
+        14 -> {
+            val r0 = -0.09023729f; val rt = 0.01974185f; val c = 18.10531998f; val b = 0.01384578f; val g = 0.09271529f; val beta = 0.67291850f
+            val pt = c * (rt - r0) * (rt - r0)
+            if (x >= pt) exp2((x - beta) / g) - b else if (x < 0f) r0 else sqrt(x / c) + r0
+        }
+        // Klipp Lab: GoPro GP-Log2 (GoPro Labs' white paper): L = (600^v - 1) / 599, 1 = clipped white; its 18 % grey is
+        // L = 0.0517 (code 0.542, 554 of 1023), so scene light = L × 0.18 / 0.0517
+        15 -> ((600f.pow(x) - 1f) / 599f) * (0.18f / 0.0517f)
         else -> x
     }
     private val DLOG2_H = (475.0 / (Math.pow(2.0, 16.285770761945304) - 1.0)).toFloat()

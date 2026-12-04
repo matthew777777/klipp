@@ -60,7 +60,8 @@ object PickTags17u {
                 }
             }
         }.getOrNull() ?: return null
-        val log = boxes?.let { CameraLog.detect(it.texts, it.meta) } ?: CameraLog.insta(tail)
+        val ex = se.gendut.klipp.engine.Hdr17u.extra(c, uri)
+        val log = boxes?.let { CameraLog.detect(it.texts, it.meta) } ?: CameraLog.insta(tail) ?: ex.gopro
         val t = Tags(
             log = log,
             // (the camera's own file names its profile - "standard" is no log; an app's export names none)
@@ -69,9 +70,10 @@ object PickTags17u {
             codec = codecName(boxes?.video?.firstOrNull()),
             // HLG / PQ (MotionCam's ProRes in HLG, a phone's HDR video)
             hdr = se.gendut.klipp.engine.Hdr17u.of(c, uri),
-        ).let { t0 -> se.gendut.klipp.engine.Hdr17u.extra(c, uri).let { e -> t0.copy(dolby = e.dolby, xiaomiLog = e.xiaomiLog) } }
+        ).copy(dolby = ex.dolby, xiaomiLog = ex.xiaomiLog)
         cache[k] = t
         CameraLog.remember(uri, log)
+        if (log == null && t.xiaomiLog) CameraLog.rememberXiaomi(uri)
         return t
     }
 
@@ -113,6 +115,8 @@ object PickTags17u {
     /** The log curve's short name on a card. */
     fun short(i: OpenDrt.Input): String = when (i) {
         OpenDrt.Input.ILOG -> "I-LOG"
+        OpenDrt.Input.MILOG -> "MI-LOG"
+        OpenDrt.Input.GPLOG2 -> "GP-LOG2"
         OpenDrt.Input.DLOG -> "D-LOG"
         OpenDrt.Input.DLOG2 -> "D-LOG2"
         OpenDrt.Input.VLOG -> "V-LOG"

@@ -113,7 +113,7 @@ android {
     // Klipp Lab (fork utalpt/klipp, branch xiaomi-17u): its own app id and name, installed beside Klipp. The version is
     // Klipp's plus the fork's release number N: versionName <Klipp's>-17u.N, versionCode <Klipp's> * 100 + N (as in Rawr
     // 17U). Kept in this one block so Klipp's own lines merge unchanged.
-    val klipp17u = 2
+    val klipp17u = 3
     // Which app the build is (as Rawr 17U's): the release (a v*-17u.N tag) is Klipp Lab; the public debug build (each push
     // to xiaomi-17u, -Pklipp17uKind=debug) is Klipp Lab Debug; a private test build (-Pklipp17uKind=test) is Klipp Lab
     // Test - each with its own id, installed side by side, its projects its own

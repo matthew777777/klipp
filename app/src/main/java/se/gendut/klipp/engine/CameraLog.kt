@@ -18,14 +18,20 @@ object CameraLog {
     private val byUri = ConcurrentHashMap<String, OpenDrt.Input>()
 
     /** The detected input for a file (the original or its intermediate), null = nothing known. */
-    fun of(uri: Uri?): OpenDrt.Input? = uri?.let { byUri[it.toString()] }
+    fun of(uri: Uri?): OpenDrt.Input? = uri?.let { byUri[it.toString()] ?: if (it.toString() in xiaomi) xiaomiInput else null }
+
+    // Klipp Lab: a Xiaomi log clip (com.xiaomi.record_log = 1) says nothing about its curve - stock is Mi-Log, George
+    // Kiarie's camera mod records S-Log3 - so it takes the one picked in Settings → Pipeline (S-Log3 by default)
+    private val xiaomi = ConcurrentHashMap.newKeySet<String>()
+    @Volatile var xiaomiInput: OpenDrt.Input = OpenDrt.Input.SLOG3
+    fun rememberXiaomi(uri: Uri) { xiaomi += uri.toString() }
 
     fun remember(uri: Uri, input: OpenDrt.Input?) {
         if (input != null) byUri[uri.toString()] = input
     }
 
     /** Copies what is known about [from] to [to] (an intermediate file stands in for its original). */
-    fun alias(from: Uri, to: Uri) { byUri[from.toString()]?.let { byUri[to.toString()] = it } }
+    fun alias(from: Uri, to: Uri) { byUri[from.toString()]?.let { byUri[to.toString()] = it }; if (from.toString() in xiaomi) xiaomi += to.toString() }
 
     private fun tag(xml: String, name: String): String? =
         Regex("<$name>\\s*([^<]+?)\\s*</$name>", RegexOption.IGNORE_CASE).find(xml)?.groupValues?.get(1)
@@ -80,6 +86,31 @@ object CameraLog {
     /** Klipp Lab: [tail] ends with an Insta360 trailer - the camera's own file, which names its colour profile. */
     fun instaTrailer(tail: ByteArray): Boolean =
         tail.size >= INSTA_END.size && tail.copyOfRange(tail.size - INSTA_END.size, tail.size).contentEquals(INSTA_END)
+
+    /**
+     * Klipp Lab: a GoPro camera's colour profile - the "PTCL" setting in the GPMF box it keeps in the file's description
+     * (moov / udta), a string: "GPLOG2" for GP-Log2 (seen on a MISSION 1 Pro), "FLAT", "NATURAL"... GP-Log2 is the only
+     * GoPro log Klipp Lab has the curve for (GP-Log, base 400, is another curve). A clip re-saved by another app (Gyroflow,
+     * GoPro Player) has no GPMF box - nothing is suggested for it.
+     */
+    fun goproColor(b: ByteArray): String? {
+        var i = find(b, PTCL, 0, b.size)
+        while (i >= 0) {
+            // KLV: key, type 'c', size, repeat (big-endian), then the characters
+            if (i + 8 <= b.size && b[i + 4] == 'c'.code.toByte()) {
+                val n = (b[i + 5].toInt() and 0xff) * (((b[i + 6].toInt() and 0xff) shl 8) or (b[i + 7].toInt() and 0xff))
+                if (n in 1..64) {
+                    val s = String(b, i + 8, minOf(n, b.size - i - 8), Charsets.US_ASCII).substringBefore('\u0000').trim()
+                    if (s.isNotEmpty() && s.all { it in 'A'..'Z' || it in '0'..'9' || it == '_' }) return s
+                }
+            }
+            i = find(b, PTCL, i + 4, b.size)
+        }
+        return null
+    }
+
+    fun gopro(b: ByteArray): OpenDrt.Input? = if (goproColor(b) == "GPLOG2") OpenDrt.Input.GPLOG2 else null
+    private val PTCL = "PTCL".toByteArray(Charsets.US_ASCII)
 
     fun insta(tail: ByteArray): OpenDrt.Input? {
         val n = tail.size

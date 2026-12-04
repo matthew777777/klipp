@@ -39,4 +39,14 @@ class ILogTest {
         assertEquals(true, CameraLog.instaTrailer(tail(standard)))
         assertEquals(false, CameraLog.instaTrailer(tail(standard, end = false)))
     }
+
+    // Klipp Lab: Mi-Log - colour-science's log_decoding_MiLog(0.45345968) = 0.18; GP-Log2 - GoPro's 18 % at code 0.542
+    @Test fun miLogGrey() = assertEquals(0.18, OpenDrt.oetf(0.45345968f, OpenDrt.Input.MILOG.oetf).toDouble(), 0.001)
+    @Test fun gpLog2Grey() = assertEquals(0.18, OpenDrt.oetf(0.5416f, OpenDrt.Input.GPLOG2.oetf).toDouble(), 0.002)
+    @Test fun gpLog2Black() = assertEquals(0.0, OpenDrt.oetf(0f, OpenDrt.Input.GPLOG2.oetf).toDouble(), 1e-6)
+
+    // Klipp Lab: a GoPro MISSION 1 Pro's GPMF colour setting, as in its files ("GPLOG2\0IC", "FLAT\0ATIC")
+    private fun ptcl(v: String) = byteArrayOf(1, 2) + "PTCL".toByteArray() + byteArrayOf('c'.code.toByte(), 1, 0, 10) + v.toByteArray()
+    @Test fun goproLog2() = assertEquals(OpenDrt.Input.GPLOG2, CameraLog.gopro(ptcl("GPLOG2\u0000IC")))
+    @Test fun goproFlat() = assertEquals(null, CameraLog.gopro(ptcl("FLAT\u0000ATIC")))
 }
