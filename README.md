@@ -65,6 +65,33 @@ Its focus: **log video, RAW video and HDR** from phone cameras, graded and expor
 
 </details>
 
+<a id="opendrt-guide"></a>
+<details>
+<summary><b>🎨 OpenDRT: what it does and how to use it</b></summary>
+
+- **What it does:** log footage looks flat and grey on purpose. OpenDRT (Jed Smith's display transform) turns it into
+  the finished picture for the screen - contrast, colours, and highlights that roll off softly instead of clipping.
+  It does the job of a "log to Rec.709" LUT, for any log curve, and the same grade gives SDR or HLG.
+- **Where:** Color → a node → LUT → Display transform **On**. Keep it in the clip's last node, at full mix. Grade in
+  the nodes before it: they work on the log picture, as in DaVinci Resolve.
+- **Shot in:** must be the curve the clip was recorded in. The wrong one gives wrong exposure and colours (a GoPro
+  clip read as S-Log3 comes out too bright and too contrasty). Klipp Lab picks it when the file says it (Insta360
+  I-Log, GoPro GP-Log2, DJI D-Log...), from Settings → Pipeline for Xiaomi LOG clips, otherwise S-Log3 for 10-bit
+  video. An HDR clip (HLG / PQ, Dolby Vision) is already a finished picture and reaches the grade converted to SDR, so
+  it starts from Rec.709 video.
+- **EI chip** (before the nodes): the clip's log curve, Shot / Rated EI to brighten or darken in linear light as on a
+  cinema camera, and white balance. Fix exposure there rather than with curves.
+- **Settings in the node:** Look (Standard, or OpenDRT's Arriba, Sylvan, Colorful, Aery, Dystopic, Umbra), Tonescale
+  (low, medium or high contrast), Mid grey in nits (3-25, default 10 - higher is brighter overall), Creative white
+  point (D93 cooler to D50 warmer) and Display (Phone & web sRGB 2.2, or TV Rec.1886 2.4).
+- **Don't stack conversions:** a LUT that turns log into Rec.709 already does OpenDRT's job - use one or the other,
+  not both (the picture gets converted twice: too much contrast and colour). A creative LUT made for log goes in a
+  node before OpenDRT. A whole film (spektrafilm) also makes the finished picture: no OpenDRT with or after it, or set
+  the film to Effects only.
+- **HLG export:** clips whose grade ends in OpenDRT get the full HDR range; the others go in converted from SDR.
+
+</details>
+
 <details open>
 <summary><b>🔁 Sent to Klipp and merged</b> (Klipp 0.21.0-beta.2: #4–#10 · Klipp 0.22.0-beta.1: #12, #13 · Klipp 0.23.0-alpha.2: #14, #15 · Klipp 0.23.0-alpha.7)</summary>
 

@@ -23,8 +23,9 @@ Based on Klipp 0.23.0-alpha.7. Everything below was tested on a Xiaomi 17 Ultra.
   it (tested with MISSION 1 Pro files): a GP-LOG2 tag on its import card, and its EI curve and a new OpenDRT start from
   GP-Log2. A clip re-saved by another app (Gyroflow, GoPro Player) no longer names it: pick GoPro GP-Log2 by hand. Not
   for the MAX2: its GP-Log is another curve. An 8K 4:3 clip is beyond a phone's video decoder.
-- README: Insta360 - Klipp Lab doesn't edit 360 video (.insv, two fisheye lenses); reframe it to a flat video in
-  Insta360's app first, then grade its I-Log here.
+- README: a note on Insta360 I-Log (since 17u.1) - it's for flat video; 360 clips (.insv, two fisheye lenses) are
+  graded after reframing them to flat in Insta360's app.
+- README: OpenDRT - what it does, where it goes, how to pick its input and its settings, what not to combine with it.
 
 ## 0.23.0-alpha.7-17u.2
 
