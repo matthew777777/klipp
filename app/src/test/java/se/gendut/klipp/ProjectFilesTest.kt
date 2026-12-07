@@ -17,6 +17,8 @@ import se.gendut.klipp.engine.DiskPairIo
 import se.gendut.klipp.engine.PairIo
 import se.gendut.klipp.engine.SaveSteps
 import se.gendut.klipp.engine.ProjectSwitch
+import se.gendut.klipp.engine.ProjectCopy
+import se.gendut.klipp.engine.Backups
 import se.gendut.klipp.engine.SaveOutcome
 import java.io.File
 
@@ -128,10 +130,12 @@ class ProjectFilesTest {
     // ---- F46: a save never writes over the project file when what it replaces couldn't be kept ----
 
     /** The disk, with chosen operations failing as a full or failing storage would make them. */
-    private class FailingIo(var copyFails: Boolean = false, var hashFails: Boolean = false, var readFails: Boolean = false) : PairIo {
+    private class FailingIo(var copyFails: Boolean = false, var hashFails: Boolean = false, var readFails: Boolean = false, var writeFails: Boolean = false) : PairIo {
+        override fun writeText(f: File, text: String) = if (writeFails) throw java.io.IOException("no space left") else DiskPairIo.writeText(f, text)
         override fun readText(f: File): String = if (readFails) throw java.io.IOException("read refused") else DiskPairIo.readText(f)
         override fun hash(f: File): String = if (hashFails) throw java.io.IOException("read refused") else DiskPairIo.hash(f)
         override fun copy(from: File, to: File) = if (copyFails) throw java.io.IOException("no space left") else DiskPairIo.copy(from, to)
+        override fun readBytes(f: File): ByteArray = if (readFails) throw java.io.IOException("read refused") else DiskPairIo.readBytes(f)
     }
 
     private var engineSaves = 0
@@ -211,7 +215,9 @@ class ProjectFilesTest {
         setUpFiles()
         assertEquals("a first save: nothing to keep", Prepared.NOTHING, ProjectPair.beforeSave(pf, mf))
         pf.writeText("old timeline"); mf.writeText(JSONObject().put("media", "old").toString())
-        assertEquals("unstamped (older Klipp)", Prepared.KEPT, ProjectPair.beforeSave(pf, mf, FailingIo(hashFails = true)))
+        // unstamped (older Klipp): it is stamped first, so a project file that can't be hashed stops the save (F49)
+        assertEquals("unstamped, not hashable", Prepared.FAILED, ProjectPair.beforeSave(pf, mf, FailingIo(hashFails = true)))
+        assertEquals("unstamped (older Klipp)", Prepared.KEPT, ProjectPair.beforeSave(pf, mf))
         mf.writeText("{ not json")
         assertEquals("a damaged side file: as unstamped", Prepared.KEPT, ProjectPair.beforeSave(pf, mf))
         val r = saveVia(DiskPairIo, "timeline 2", "links 2")
@@ -273,5 +279,227 @@ class ProjectFilesTest {
         assertEquals("the side file isn't written", sideBefore, mf.readText())
         assertEquals(Settled.PREVIOUS, ProjectPair.settle(pf, JSONObject(mf.readText()), 4))
         assertEquals("timeline A", pf.readText())
+    }
+
+    // ---- F48: a duplicate, a package export or a backup copies one generation of the project, never a half save ----
+
+    /** A copy's files written in a fresh folder (no .prev beside them), as a duplicate or an imported package has them. */
+    private fun materialise(c: ProjectPair.PairCopy): Pair<File, JSONObject> {
+        val dir = tmp.newFolder()
+        val f = File(dir, "copy.fcproj").apply { writeBytes(c.project) }
+        return f to JSONObject(c.side.toString())
+    }
+
+    /** F48: the open project's save stopped between the two files – its copy is the last whole pair, not the mix. */
+    @Test fun aCopyOfAHalfSavedProjectIsTheLastWholePair() {
+        setUpFiles()
+        save("timeline A", "links A")
+        save("timeline B", "links B", sideWritten = false)
+        val side = JSONObject(mf.readText())
+        // what the copies took until now – the project file on disk with the side file – is a mixed pair
+        assertFalse(ProjectPair.stampOf(side) == ProjectPair.sha256(pf.readBytes()))
+        val c = ProjectPair.forCopy(pf, side)
+        assertEquals("the last whole pair's timeline", "timeline A", String(c.project))
+        assertEquals("links A", c.side.getString("media"))
+        assertEquals(ProjectPair.stampOf(c.side), ProjectPair.sha256(c.project))
+        assertEquals(Settled.PREVIOUS, c.how)
+        // and the copy (no .prev beside it) opens as that pair, not as a project file from elsewhere
+        val (f, s2) = materialise(c)
+        assertEquals(Settled.PAIRED, ProjectPair.settle(f, s2, 1))
+        // the project itself is untouched by the copy (it heals when opened)
+        assertEquals("timeline B", pf.readText())
+        // a backup's fingerprint is of what it holds
+        assertEquals(Backups.fingerprint(f, s2), Backups.fingerprint(c.project, c.side))
+    }
+
+    /** F48: a whole pair copies as it is on disk – the same bytes as before, and the same backup fingerprint as its files. */
+    @Test fun aWholePairCopiesAsItIs() {
+        setUpFiles()
+        save("timeline 1", "links 1")
+        save("timeline 2", "links 2")
+        val side = JSONObject(mf.readText())
+        val c = ProjectPair.forCopy(pf, side)
+        assertEquals(Settled.PAIRED, c.how)
+        assertTrue(pf.readBytes().contentEquals(c.project))
+        assertEquals("backup status reads the files: still current", Backups.fingerprint(pf, side), Backups.fingerprint(c.project, c.side))
+        assertEquals(Settled.PAIRED, materialise(c).let { (f, s2) -> ProjectPair.settle(f, s2, 1) })
+    }
+
+    /** F48: older projects without a stamp, and a project file from elsewhere, copy as they are (as they open). */
+    @Test fun unstampedAndUnmatchedCopyAsTheyAre() {
+        setUpFiles()
+        pf.writeText("old timeline"); mf.writeText(JSONObject().put("media", "old").toString())
+        ProjectPair.forCopy(pf, JSONObject(mf.readText())).let {
+            assertEquals(Settled.NOT_STAMPED, it.how); assertEquals("old timeline", String(it.project))
+        }
+        // a stamp that matches neither the project file nor a .prev
+        ProjectPair.prevOf(pf).writeText("older timeline")
+        ProjectPair.forCopy(pf, JSONObject().put(ProjectPair.KEY, JSONObject().put("fcproj", "f00d"))).let {
+            assertEquals(Settled.UNMATCHED, it.how); assertEquals("old timeline", String(it.project))
+        }
+    }
+
+    /** F48: a project file that can't be read is an error, never an empty or older copy. */
+    @Test fun anUnreadableProjectFileStopsTheCopy() {
+        setUpFiles()
+        save("timeline 1", "links 1")
+        val e = runCatching { ProjectPair.forCopy(pf, JSONObject(mf.readText()), FailingIo(readFails = true)) }.exceptionOrNull()
+        assertTrue("$e", e is java.io.IOException)
+    }
+
+    /** F48: a failed save of the open project stops the copy – its newest work is in memory only. */
+    @Test fun aFailedSaveStopsTheCopy() {
+        assertFalse(ProjectCopy.mayCopy(SaveOutcome.FAILED))
+        assertTrue(ProjectCopy.mayCopy(SaveOutcome.SAVED))
+        // nothing to save (an empty project, or one held back): copied as it is on disk, as before
+        assertTrue(ProjectCopy.mayCopy(SaveOutcome.SKIPPED))
+    }
+
+    // ---- F49: an older project's first save after the stamp came – stopped halfway, it opens as the older pair ----
+
+    /** A pair saved by a Klipp before the stamp: the project file A and its side file without one. */
+    private fun legacyPairA() {
+        setUpFiles()
+        pf.writeText("timeline A")
+        mf.writeText(JSONObject().put("media", "links A").put("extra", JSONObject().put("grade", "A's")).toString())
+    }
+
+    /** One save whose engine write lands and whose side file then fails (a full storage), as SaveSteps runs it. */
+    private fun halfSave(timeline: String, io: PairIo = DiskPairIo): Pair<SaveSteps.Result, Prepared?> {
+        var prepared: Prepared? = null
+        val r = kotlinx.coroutines.runBlocking {
+            SaveSteps.run(
+                keepPrevious = { ProjectPair.beforeSave(pf, mf, io).also { prepared = it } },
+                writeProject = { engineSaves++; pf.writeText(timeline); Result.success(Unit) },
+                writeSide = { throw java.io.IOException("no space left") },
+            )
+        }
+        return r to prepared
+    }
+
+    /** F49: the side file fails after the new timeline – the project opens as the older pair, never B with A's links. */
+    @Test fun aLegacyPairInterruptedOpensAsTheLegacyPair() {
+        legacyPairA()
+        val (r, _) = halfSave("timeline B")
+        assertEquals(SaveOutcome.FAILED, r.outcome)
+        assertEquals(SaveSteps.Stop.SIDE_FILE, r.stop)
+        assertEquals(Settled.PREVIOUS, ProjectPair.settle(pf, JSONObject(mf.readText()), 5))
+        assertEquals("timeline A", pf.readText())
+        assertEquals("the newer file is kept", "timeline B", ProjectPair.rescueOf(pf, 5).readText())
+        val side = JSONObject(mf.readText())
+        assertEquals("links A", side.getString("media"))
+        assertEquals("the rest of the side file as it was", "A's", side.getJSONObject("extra").getString("grade"))
+    }
+
+    /** F49: the app stopped between the two files (no error, the side file never came) – the same: A opens. */
+    @Test fun aLegacyPairStoppedHalfwayOpensAsTheLegacyPair() {
+        legacyPairA()
+        save("timeline B", "links B", sideWritten = false)
+        assertEquals(Settled.PREVIOUS, ProjectPair.settle(pf, JSONObject(mf.readText()), 6))
+        assertEquals("timeline A", pf.readText())
+        // the next autosave from there is an ordinary one: A is the earlier pair
+        save("timeline C", "links C")
+        assertEquals(Settled.PAIRED, ProjectPair.settle(pf, JSONObject(mf.readText()), 6))
+        assertEquals("timeline A", ProjectPair.prevOf(pf).readText())
+    }
+
+    /** F49: two failing saves in a row – the unpaired B never replaces A in .prev. */
+    @Test fun twoFailedSavesFromALegacyPairKeepTheLegacyPair() {
+        legacyPairA()
+        assertEquals(Prepared.KEPT, halfSave("timeline B").second)
+        assertEquals(Prepared.PREVIOUS_STAYS, halfSave("timeline C").second)
+        assertEquals("timeline A", ProjectPair.prevOf(pf).readText())
+        assertEquals(Settled.PREVIOUS, ProjectPair.settle(pf, JSONObject(mf.readText()), 7))
+        assertEquals("timeline A", pf.readText())
+    }
+
+    /** F49: an older project untouched still opens as it is; its first save going through opens paired. */
+    @Test fun aLegacyPairStillOpensAndSaves() {
+        legacyPairA()
+        assertEquals(Settled.NOT_STAMPED, ProjectPair.settle(pf, JSONObject(mf.readText()), 8))
+        assertEquals("timeline A", pf.readText())
+        val r = saveVia(DiskPairIo, "timeline B", "links B")
+        assertEquals(SaveOutcome.SAVED, r.outcome)
+        assertEquals(Settled.PAIRED, ProjectPair.settle(pf, JSONObject(mf.readText()), 8))
+        assertEquals("links B", JSONObject(mf.readText()).getString("media"))
+        assertEquals("timeline A", ProjectPair.prevOf(pf).readText())
+    }
+
+    /** F49: the older side file can't be stamped (a full storage) – the save stops before the engine writes anything. */
+    @Test fun aLegacyPairThatCantBeStampedStopsTheSave() {
+        legacyPairA()
+        val side = mf.readText()
+        val r = saveVia(FailingIo(writeFails = true), "timeline B", "links B")
+        assertEquals(SaveOutcome.FAILED, r.outcome)
+        assertEquals(SaveSteps.Stop.PREVIOUS, r.stop)
+        assertEquals("the engine's save is not called", 0, engineSaves)
+        assertEquals("timeline A", pf.readText())
+        assertEquals(side, mf.readText())
+        assertFalse(ProjectPair.prevOf(pf).exists())
+        // a damaged or absent side file has nothing to stamp: kept as before
+        mf.writeText("{ not json")
+        assertEquals(Prepared.KEPT, ProjectPair.beforeSave(pf, mf, FailingIo(writeFails = true)))
+        mf.delete()
+        assertEquals(Prepared.KEPT, ProjectPair.beforeSave(pf, mf, FailingIo(writeFails = true)))
+    }
+
+    /**
+     * F75: a package imported with a font renamed (a different font of the same name was here) – the side file is
+     * stamped for the project file as written, so the first save keeps the imported pair, and a save stopped between
+     * the two files opens as that pair again.
+     */
+    @Test fun anImportWithRenamedFontsKeepsItsPairForTheNextSave() {
+        setUpFiles()
+        val timeline = JSONObject().put("project", JSONObject().put("items", org.json.JSONArray().put(JSONObject().put("font", "Acme")))).toString()
+        save(timeline, "links A")
+        // the package's files: one generation, the side file stamped for the packed project file
+        val c = ProjectPair.forCopy(pf, JSONObject(mf.readText()))
+        assertEquals(Settled.PAIRED, c.how)
+        val renamed = se.gendut.klipp.engine.ProjectResources.renameFonts(c.project, mapOf("Acme" to "Acme 2"))
+        assertFalse("the import changes the project file's bytes", renamed.contentEquals(c.project))
+        val dir = tmp.newFolder()
+        val ipf = File(dir, "p2.fcproj")
+        val imf = File(dir, "p2.media.json")
+        ProjectPair.writeImported(ipf, imf, renamed, JSONObject(c.side.toString()), { f, t -> DiskPairIo.writeText(f, t) })
+        assertTrue(ipf.readBytes().contentEquals(renamed))
+        assertEquals("the imported pair is a whole pair", Settled.PAIRED, ProjectPair.settle(ipf, JSONObject(imf.readText()), 1))
+        // the next save stops between the two files: the imported pair is kept and opens again
+        assertEquals(Prepared.KEPT, ProjectPair.beforeSave(ipf, imf))
+        ipf.writeText("timeline B")
+        assertEquals(Settled.PREVIOUS, ProjectPair.settle(ipf, JSONObject(imf.readText()), 2))
+        assertTrue("the imported timeline is back", ipf.readBytes().contentEquals(renamed))
+        assertEquals("links A", JSONObject(imf.readText()).getString("media"))
+        assertFalse(File(dir, "p2.fcproj.tmp").exists())
+    }
+
+    /** F75: a package from before the stamp is stamped on import for the project file written. */
+    @Test fun anUnstampedPackageIsStampedOnImport() {
+        val dir = tmp.newFolder()
+        val ipf = File(dir, "p3.fcproj")
+        val imf = File(dir, "p3.media.json")
+        ProjectPair.writeImported(ipf, imf, "old timeline".toByteArray(), JSONObject().put("media", "old"), { f, t -> DiskPairIo.writeText(f, t) })
+        assertEquals(Settled.PAIRED, ProjectPair.settle(ipf, JSONObject(imf.readText()), 1))
+        assertEquals("old", JSONObject(imf.readText()).getString("media"))
+    }
+
+    /**
+     * An import's project file – what lists a project – is written last: it came first, so an import was listed (and,
+     * the app dying between the two, left) without its side file, its media links gone.
+     */
+    @Test fun anImportsSideFileIsThereBeforeItsProjectFile() {
+        val dir = tmp.newFolder()
+        val ipf = File(dir, "p4.fcproj")
+        val imf = File(dir, "p4.media.json")
+        var projectFileThen: Boolean? = null
+        ProjectPair.writeImported(ipf, imf, "timeline".toByteArray(), JSONObject().put("media", "links"), { f, t ->
+            projectFileThen = ipf.exists()
+            DiskPairIo.writeText(f, t)
+        })
+        assertEquals("the project file was there before its side file", false, projectFileThen)
+        assertEquals(Settled.PAIRED, ProjectPair.settle(ipf, JSONObject(imf.readText()), 1))
+        // the app dying between the two: a side file alone, nothing listed
+        val dead = File(dir, "p5.fcproj")
+        runCatching { ProjectPair.writeImported(dead, File(dir, "p5.media.json"), "t".toByteArray(), JSONObject(), { f, t -> DiskPairIo.writeText(f, t); throw java.io.IOException("died") }) }
+        assertFalse(dead.exists())
     }
 }

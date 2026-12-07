@@ -15,6 +15,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -215,7 +216,7 @@ object SpeechModels {
     fun delete(c: Context, m: SpeechModel) { file(c, m).delete(); File(file(c, m).path + ".part").delete() }
 }
 
-/** Audio from a file as 16 kHz mono (what whisper wants). Same extractors and time base as playback. */
+/** Audio from a file as 16 kHz mono (what whisper wants). Same extractors and time base as playback; placed by time ([TimePlacer]). */
 object SpeechAudio {
     const val RATE = 16_000
 
@@ -224,8 +225,11 @@ object SpeechAudio {
         val ex = MediaExtractorCompat(androidx.media3.extractor.DefaultExtractorsFactory(), androidx.media3.datasource.DefaultDataSource.Factory(context))
         try {
             ex.setDataSource(uri, 0)
+            // (no sound: no speech – nothing to wait for)
             val track = (0 until ex.trackCount).firstOrNull { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true }
                 ?: return@withContext FloatArray(0)
+            // the file's timing verdict (cancellable): it decides the time base; one that can't be had stops here
+            val byTime = byTime(context, uri)
             ex.selectTrack(track)
             val fmt = ex.getTrackFormat(track)
             val codec = MediaCodec.createDecoderByType(fmt.getString(MediaFormat.KEY_MIME)!!)
@@ -238,6 +242,10 @@ object SpeechAudio {
                 var channels = runCatching { fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT) }.getOrDefault(2)
                 var float = false
                 val rs = Resampler(target)
+                // by its times where the player plays it by them (a file whose timing is off plays from its stand-in); a
+                // file in time – or whose timing is uncertain, as the preview plays it – by its sample count, and is
+                // read so. The verdict is waited for (never guessed from a missing one): [byTime]
+                val placer = TimePlacer(from, to, byTime = byTime)
                 val info = MediaCodec.BufferInfo()
                 var inputDone = false
                 while (true) {
@@ -269,14 +277,13 @@ object SpeechAudio {
                             val b = codec.getOutputBuffer(o)!!.order(java.nio.ByteOrder.nativeOrder())
                             b.position(info.offset); b.limit(info.offset + info.size)
                             val frames = info.size / (channels * (if (float) 4 else 2))
-                            val t0 = info.presentationTimeUs / 1e6
+                            val mono = FloatArray(frames)
                             for (k in 0 until frames) {
                                 var s = 0f
                                 for (ch in 0 until channels) s += if (float) b.float else b.short / 32768f
-                                val t = t0 + k.toDouble() / rate
-                                if (t < from || t >= to) continue
-                                rs.push(s / channels, rate, out)
+                                mono[k] = s / channels
                             }
+                            placer.block(info.presentationTimeUs / 1e6, rate, mono) { v -> rs.push(v, rate, out) }
                         }
                         codec.releaseOutputBuffer(o, false)
                         if (eos) break
@@ -290,6 +297,50 @@ object SpeechAudio {
         } finally {
             ex.release()
         }
+    }
+
+    /**
+     * Puts the decoded blocks of [from]–[to] where their times say (F92; [byTime], for a file the player plays from its
+     * time-placed stand-in – one in time plays by its sample count, and is read one block after another), as the
+     * stand-in does (PcmBlocks): a
+     * block that starts later than what was pushed so far is preceded by silence – the stream's late start, a gap in it –
+     * and one that starts earlier has its frames already covered dropped (an overlap). Within [PcmBlocks.SLACK_US] after
+     * the first block it follows straight on (times rounded to the ms). The samples used to be pushed one after another,
+     * so every word after a gap – or in a stream that starts late – was placed that much too early (captions, text-based
+     * cuts and beat markers on such a file missed the sound the player now plays in time).
+     */
+    internal class TimePlacer(private val from: Double, private val to: Double, private val byTime: Boolean = true) {
+        /** Samples pushed so far, at the blocks' rate: the time reached is [from] + pushed / rate. */
+        private var pushed = 0L
+        private var following = false
+
+        /** Block [mono] (one value per frame) whose first frame is at [t0] seconds, [rate] frames a second. */
+        fun block(t0: Double, rate: Int, mono: FloatArray, push: (Float) -> Unit) {
+            // the first frame not before [from]
+            val k0 = maxOf(0, Math.ceil((from - t0) * rate - 1e-9).toInt())
+            if (k0 >= mono.size || t0 + k0.toDouble() / rate >= to) return
+            val dev = if (byTime) Math.round((t0 + k0.toDouble() / rate - from) * rate) - pushed else 0L
+            val slack = if (following) maxOf(1L, rate * PcmBlocks.SLACK_US / 1_000_000L) else 1L
+            var skip = 0L
+            if (dev > slack) { repeat(dev.toInt()) { push(0f) }; pushed += dev } else if (dev < -slack) skip = -dev
+            for (k in (k0 + skip).toInt() until mono.size) {
+                if (t0 + k.toDouble() / rate >= to) break
+                push(mono[k]); pushed++
+            }
+            following = true
+        }
+    }
+
+    /**
+     * Whether [uri]'s sound is read by its times (the player plays it from its time-placed stand-in) or block after
+     * block (as the player plays a file in time, or one whose timing is uncertain): the verdict is waited for,
+     * cancellably – a verdict not there yet used to mean "by count", the wrong time base for a file found off its time
+     * a moment later. A file that can't be checked throws (its sound can't be read either).
+     */
+    internal suspend fun byTime(context: Context, uri: Uri): Boolean = when (AudioStreams.awaitTiming(context, uri)) {
+        AudioStreams.Timing.IRREGULAR -> true
+        AudioStreams.Timing.FAILED -> throw java.io.IOException(Str.t(R.string.audio_timing_unreadable))
+        else -> false
     }
 
     /** Resampling (to 16 kHz for speech): the mean over each output sample's interval (low-pass and decimation in one). */
@@ -647,35 +698,87 @@ object AutoCaptions {
         val q = controller.snapshot.sequence ?: run { message = Str.t(R.string.transcribe_no_sequence); return }
         val clips = q.audio.getOrNull(track)?.clips.orEmpty().filter { it.duration > 0.2 && it.item > 0 }.sortedBy { it.start }
         if (clips.isEmpty()) { message = Str.t(R.string.transcribe_no_audio, track + 1); return }
+        // (the project load the clips are of: the captions and transcripts are stored only in it)
+        val epoch = controller.projectEpoch
+        captions(context, clips, object : CaptionProject {
+            override fun sameLoad() = controller.projectEpoch == epoch
+            override suspend fun words(item: Long) = controller.mediaWords(item)
+            override suspend fun import(srt: File) = controller.importCaptionFile(srt, Str.t(R.string.transcribe_track_name), epoch)
+            override suspend fun transcribe(run: Run, items: List<Long>, then: suspend () -> String): String {
+                if (!Whisper.available) return Str.t(R.string.transcribe_unavailable)
+                val sources = sourcesOf(controller, items)
+                return run.speech(context, model, language, words = true) { recognize ->
+                    transcribeWords(context, controller, model, language, sources, epoch, recognize)
+                    then()
+                }
+            }
+        })
+    }
+
+    /** What a captions run asks of the project its clips are in (a seam: the tests give their own). */
+    internal interface CaptionProject {
+        /** Still the project load the clips are of (another project opened: nothing read or made is kept). */
+        fun sameLoad(): Boolean
+        /** A media item's stored word transcript (empty: none yet). */
+        suspend fun words(item: Long): List<SpeechLine>
+        /** The captions file imported as the auto captions track; false = not kept (another project load). */
+        suspend fun import(srt: File): Boolean
+        /** Transcribes [items] (stored in the project), then [then] (the captions) – inside the caller's job; its message. */
+        suspend fun transcribe(run: Run, items: List<Long>, then: suspend () -> String): String
+    }
+
+    /**
+     * The captions run for [clips]: ONE job, registered as [job] (Cancel and leaving the project reach it) and [running]
+     * from the tap to its very end – the lookup of the transcripts already there, any recognition of the missing ones,
+     * the captions file and its import. (The lookup ran as a job of its own nobody could cancel, and with every transcript
+     * already there the captions were imported after Cancel; [running] went false before the import, so a second tap
+     * started a second run.)
+     */
+    internal fun captions(context: Context, clips: List<ClipSnap>, project: CaptionProject) {
+        if (running) return
         message = null
-        // held while reading which files already have a transcript (so a second tap doesn't start a second job)
-        running = true
-        scope.launch {
-            val known = try {
-                clips.map { it.item }.distinct().associateWith { controller.mediaWords(it) }
-            } finally { running = false }
+        launchRun {
+            val known = clips.map { it.item }.distinct().associateWith { project.words(it) }
+            // (another project was opened while they were read: what was read is that project's)
+            if (!project.sameLoad()) throw NotKept()
             val missing = known.filterValues { it.isEmpty() }.keys.toList()
-            if (missing.isEmpty()) {
-                message = runCatching { captionsFrom(context, controller, clips, known, Run()) }
-                    .getOrElse { e -> Str.t(R.string.transcribe_failed, e.message ?: e.javaClass.simpleName) }
-                return@launch
-            }
-            launchJob(context, model, language, words = true) { recognize ->
-                transcribeWords(context, controller, model, language, missing, recognize)
-                captionsFrom(context, controller, clips, known + missing.associateWith { controller.mediaWords(it) }, this)
-            }
+            if (missing.isEmpty()) captionsFrom(context, clips, known, this, project::import)
+            else project.transcribe(this, missing) { captionsFrom(context, clips, known + missing.associateWith { project.words(it) }, this, project::import) }
         }
     }
 
+    /** A media item to transcribe as it was when the job was asked for: its file and length. */
+    private class Source(val item: Long, val uri: android.net.Uri?, val duration: Double)
+
+    /**
+     * The items' files and lengths, read when the job is asked for (not as each is reached: by then another project
+     * could be open, whose items have the same numbers).
+     */
+    private fun sourcesOf(controller: ProjectController, items: List<Long>): List<Source> =
+        items.map { id -> Source(id, controller.uriOf(id), controller.snapshot.media.firstOrNull { it.id == id }?.duration ?: 0.0) }
+
+    /** A result could not be stored: the project or the item changed while the job ran (see [se.gendut.klipp.AnalysisGuard]). */
+    private class NotKept : Exception()
+
     /** The clips' words on the timeline, grouped into lines, imported as the auto captions track (replacing the last one). */
-    private suspend fun captionsFrom(context: Context, controller: ProjectController, clips: List<ClipSnap>, words: Map<Long, List<SpeechLine>>, run: Run): String {
+    private suspend fun captionsFrom(context: Context, clips: List<ClipSnap>, words: Map<Long, List<SpeechLine>>, run: Run, import: suspend (File) -> Boolean): String {
         val onTimeline = clips.flatMap { c -> SpeechText.onTimeline(words[c.item].orEmpty(), c.start, c.sourceIn, c.duration, c.speed, c.reverse) }
         val lines = SpeechText.tidy(SpeechText.group(SpeechText.clean(onTimeline)))
         if (lines.isEmpty()) return Str.t(R.string.transcribe_no_speech)
         val f = File(File(context.cacheDir, "captions").apply { mkdirs() }, "auto_${System.currentTimeMillis()}.srt")
         withContext(Dispatchers.IO) { f.writeText(SpeechText.srt(lines)) }
-        controller.importCaptionFile(f, Str.t(R.string.transcribe_track_name))
-        return Str.p(R.plurals.transcribe_done, lines.size, lines.size, run.seconds())
+        // (called off meanwhile: no captions track)
+        currentCoroutineContext().ensureActive()
+        // Once begun, the import runs whole: it is several engine steps (the last run's captions deleted, the new ones
+        // imported, the snapshot read again), and a Cancel between them left the old captions deleted, no new track and
+        // a stale snapshot. A project switch is still turned away by the import's own epoch check.
+        val done = Str.p(R.plurals.transcribe_done, lines.size, lines.size, run.seconds())
+        withContext(NonCancellable) {
+            if (!import(f)) throw NotKept()
+            // (made: a Cancel that came during the import doesn't say "Canceled")
+            run.kept = done
+        }
+        return done
     }
 
     /**
@@ -697,17 +800,22 @@ object AutoCaptions {
     fun transcriptOf(context: Context, controller: ProjectController, model: SpeechModel, language: String, items: List<Long>) {
         if (running || items.isEmpty()) return
         item = items.singleOrNull()
+        val epoch = controller.projectEpoch
+        val sources = sourcesOf(controller, items)
         launchJob(context, model, language, words = true) { recognize ->
-            val count = transcribeWords(context, controller, model, language, items, recognize)
+            val count = transcribeWords(context, controller, model, language, sources, epoch, recognize)
             if (count == 0) Str.t(R.string.transcribe_no_speech) else Str.p(R.plurals.transcribe_words_done, count, count, seconds())
         }
     }
 
-    /** Word transcripts of [items], each stored in the project (no speech: an earlier one is removed). Returns the word count. */
-    private suspend fun transcribeWords(context: Context, controller: ProjectController, model: SpeechModel, language: String, items: List<Long>,
+    /**
+     * Word transcripts of [items], each stored in the project (no speech: an earlier one is removed). Returns the word
+     * count. Stored only in the project load [epoch], for an item still playing the same file – otherwise the job ends
+     * there ([NotKept]).
+     */
+    private suspend fun transcribeWords(context: Context, controller: ProjectController, model: SpeechModel, language: String, items: List<Source>, epoch: Long,
                                         recognize: suspend (FloatArray, Int, (Int) -> Unit) -> String): Int {
-        val durations = items.associateWith { id -> controller.snapshot.media.firstOrNull { it.id == id }?.duration ?: 0.0 }
-        val total = durations.values.sum().coerceAtLeast(1e-3)
+        val total = items.sumOf { it.duration }.coerceAtLeast(1e-3)
         var done = 0.0
         var count = 0
         // exact word edges (Swedish): the CTC model is loaded once for the job, on first use
@@ -715,9 +823,10 @@ object AutoCaptions {
         val align = lang == WordAligner.LANGUAGE && WordAligner.enabled(context) && WordAligner.ready(context)
         var aligner: WordAligner.Session? = null
         try {
-        for ((i, item) in items.withIndex()) {
-            val uri = controller.uriOf(item) ?: continue
-            val len = durations[item] ?: 0.0
+        for ((i, src) in items.withIndex()) {
+            val item = src.item
+            val uri = src.uri ?: continue
+            val len = src.duration
             val words = ArrayList<SpeechLine>()
             var a = 0.0
             while (a < len - 0.2) {
@@ -747,8 +856,9 @@ object AutoCaptions {
                 a = b
             }
             // no speech found: an earlier transcript of the item (another language, model) must not stay behind
-            if (words.isNotEmpty()) controller.setTranscript(item, SpeechChoice.whisperLanguage(model, language).takeIf { it != "auto" } ?: "", words)
-            else controller.deleteTranscript(item)
+            val stored = if (words.isNotEmpty()) controller.setTranscript(item, SpeechChoice.whisperLanguage(model, language).takeIf { it != "auto" } ?: "", words, epoch, uri)
+                else controller.deleteTranscript(item, epoch, uri)
+            if (!stored) throw NotKept()
             count += words.size
         }
         } finally {
@@ -758,7 +868,11 @@ object AutoCaptions {
     }
 
     /** The job's start time (for "… in 12 s"). */
-    private class Run(val t0: Long = System.nanoTime()) { fun seconds() = (System.nanoTime() - t0) / 1e9 }
+    internal class Run(val t0: Long = System.nanoTime()) {
+        fun seconds() = (System.nanoTime() - t0) / 1e9
+        /** The result's message once it is stored for good (shown even when a call-off came while it was stored). */
+        @Volatile var kept: String? = null
+    }
 
     /**
      * One speech job: the model is loaded (on the CPU) and freed afterwards. [work] gets a recognizer (pcm, max segment
@@ -768,41 +882,24 @@ object AutoCaptions {
         if (!Whisper.available) { message = Str.t(R.string.transcribe_unavailable); item = null; return }
         message = null
         progress = 0f
+        launchRun { speech(context, model, language, words, work) }
+    }
+
+    /**
+     * The one job of a transcript or captions run: [running] and [job] from here until its finally; [work] returns the
+     * message to show (a call-off, a result not kept or an error give theirs).
+     */
+    private fun launchRun(work: suspend Run.() -> String) {
         running = true
         job = scope.launch {
             val run = Run()
             try {
-                if (!SpeechModels.ready(context, model)) error("the model is not downloaded")
-                phase = Str.t(R.string.transcribe_starting)
-                val path = SpeechModels.file(context, model).absolutePath
-                val lang = SpeechChoice.whisperLanguage(model, language)
-                val vad = withContext(Dispatchers.IO) { SpeechModels.vad(context) }
-                // DTW word times only for word transcripts (captions don't need them, and DTW turns flash attention off)
-                val dtw = model.dtw.takeIf { words }
-                se.gendut.klipp.CrashReport.note("speech: start ${model.name}, language=$lang, vad=${vad != null}, dtw=${dtw != null}")
-                val threads = (Runtime.getRuntime().availableProcessors() / 2 + 1).coerceIn(2, 6)
-                // (the model is freed also when the job is called off while it loads – see NativeHandle)
-                NativeHandle.use(
-                    init = { Whisper.nativeInit(path, dtw?.heads) },
-                    free = { h ->
-                        // first remove it from [handle] (under the lock) – then no abort can reach the memory being freed
-                        synchronized(handleLock) { if (handle == h) handle = 0L }
-                        Whisper.nativeFree(h)
-                    },
-                ) { h ->
-                    if (h == 0L) error("the model could not be loaded")
-                    synchronized(handleLock) { handle = h }
-                    message = run.work { pcm, maxLen, onPct ->
-                        val out = withContext(Dispatchers.Default) {
-                            Whisper.nativeTranscribe(h, pcm, lang, threads, maxLen, null, vad, dtw?.startMs ?: 0, dtw?.endMs ?: 0, dtw?.startCharMs ?: 0, dtw?.endCharMs ?: 0,
-                                dtw != null && Whisper.rawDtw) { pct -> scope.launch { onPct(pct) } }
-                        }
-                        out?.toString(Charsets.UTF_8) ?: run { currentCoroutineContext().ensureActive(); error("speech recognition failed") }
-                    }
-                }
+                message = run.work()
             } catch (e: CancellationException) {
-                message = Str.t(R.string.transcribe_canceled)
+                message = run.kept ?: Str.t(if (left === coroutineContext.job) R.string.analysis_left_project else R.string.transcribe_canceled)
                 throw e
+            } catch (e: NotKept) {
+                message = Str.t(R.string.analysis_not_kept)
             } catch (e: Throwable) {
                 message = Str.t(R.string.transcribe_failed, e.message ?: e.javaClass.simpleName)
             } finally {
@@ -815,12 +912,59 @@ object AutoCaptions {
         }
     }
 
+    /** The model loaded (on the CPU) for [work] and freed afterwards – inside the calling job. */
+    private suspend fun Run.speech(context: Context, model: SpeechModel, language: String, words: Boolean,
+                                   work: suspend Run.(recognize: suspend (FloatArray, Int, (Int) -> Unit) -> String) -> String): String {
+        if (!SpeechModels.ready(context, model)) error("the model is not downloaded")
+        progress = 0f
+        phase = Str.t(R.string.transcribe_starting)
+        val path = SpeechModels.file(context, model).absolutePath
+        val lang = SpeechChoice.whisperLanguage(model, language)
+        val vad = withContext(Dispatchers.IO) { SpeechModels.vad(context) }
+        // DTW word times only for word transcripts (captions don't need them, and DTW turns flash attention off)
+        val dtw = model.dtw.takeIf { words }
+        se.gendut.klipp.CrashReport.note("speech: start ${model.name}, language=$lang, vad=${vad != null}, dtw=${dtw != null}")
+        val threads = (Runtime.getRuntime().availableProcessors() / 2 + 1).coerceIn(2, 6)
+        // (the model is freed also when the job is called off while it loads – see NativeHandle)
+        return NativeHandle.use(
+            init = { Whisper.nativeInit(path, dtw?.heads) },
+            free = { h ->
+                // first remove it from [handle] (under the lock) – then no abort can reach the memory being freed
+                synchronized(handleLock) { if (handle == h) handle = 0L }
+                Whisper.nativeFree(h)
+            },
+        ) { h ->
+            if (h == 0L) error("the model could not be loaded")
+            synchronized(handleLock) { handle = h }
+            work { pcm, maxLen, onPct ->
+                val out = withContext(Dispatchers.Default) {
+                    Whisper.nativeTranscribe(h, pcm, lang, threads, maxLen, null, vad, dtw?.startMs ?: 0, dtw?.endMs ?: 0, dtw?.startCharMs ?: 0, dtw?.endCharMs ?: 0,
+                        dtw != null && Whisper.rawDtw) { pct -> scope.launch { onPct(pct) } }
+                }
+                out?.toString(Charsets.UTF_8) ?: run { currentCoroutineContext().ensureActive(); error("speech recognition failed") }
+            }
+        }
+    }
+
     /** Guards [handle]: abort and free must never interleave (otherwise writes into freed memory). */
     private val handleLock = Any()
 
     fun cancel() {
         synchronized(handleLock) { handle.takeIf { it != 0L }?.let { Whisper.nativeAbort(it) } }
         job?.cancel()
+    }
+
+    /** The speech job stopped by [leave] (its message says why). */
+    private var left: Job? = null
+
+    /**
+     * The project is being left: a transcript or captions being made for it stop (they would not be stored – see
+     * [ProjectController.projectEpoch]). A model download goes on: it belongs to no project.
+     */
+    fun leave() {
+        if (downloading) return
+        message = null
+        if (running) { left = job; cancel() }
     }
 }
 

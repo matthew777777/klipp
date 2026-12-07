@@ -65,7 +65,7 @@
     <string name="projectcontroller_copy_name">%1$s (kopia)</string>
     <string name="projectcontroller_project_fallback_name">Projekt</string>
     <string name="projectcontroller_package_write_failed">Kunde inte skriva filen</string>
-    <string name="projectcontroller_package_no_space">Inte tillräckligt med ledigt utrymme för att göra paketet säkert innan det ersätter den gamla filen</string>
+    <string name="projectcontroller_package_no_space">Inte tillräckligt med ledigt utrymme för att göra paketet och ha kvar en kopia av den gamla filen tills den nya är på plats</string>
     <string name="projectcontroller_package_verify_failed">Paketet blev inte helt: %1$s</string>
     <string name="projectcontroller_backup_done">Säkerhetskopierat till %1$s</string>
     <string name="projectcontroller_backup_incomplete">Säkerhetskopierat, men %1$d mediefiler gick inte att läsa – kopian är ofullständig</string>
@@ -82,8 +82,21 @@
         <item quantity="other">Projektet är exporterat – %1$d mediefiler gick inte att läsa och saknas</item>
     </plurals>
     <string name="projectcontroller_export_project_failed">Kunde inte exportera projektet: %1$s</string>
+    <string name="projectcontroller_export_failed_earlier_unchanged">Kunde inte exportera projektet: %1$s. Filen du valde att ersätta är oförändrad.</string>
+    <string name="projectcontroller_export_failed_earlier_kept">Kunde inte exportera projektet: %1$s. Filen du valde att ersätta kunde inte läggas tillbaka – Klipp har kvar en kopia av den på projektsidan, spara den därifrån.</string>
+    <string name="projectcontroller_package_earlier_unreadable">filen du valde att ersätta går inte att läsa, så Klipp kan inte spara en kopia av den – den lämnades som den var</string>
+    <string name="projectcontroller_kept_saved">Kopian är sparad</string>
+    <string name="projectcontroller_kept_save_failed">Kunde inte spara kopian: %1$s – Klipp har den kvar</string>
     <string name="projectcontroller_imported">Importerat: %1$s</string>
     <string name="projectcontroller_imported_incomplete">”%1$s” importerat – %2$d mediefiler saknades när paketet gjordes och är offline</string>
+    <plurals name="projectcontroller_resources_left_out">
+        <item quantity="one">%1$s – %2$d importerad LUT eller typsnitt som projektet använder kom inte med och saknas på andra ställen</item>
+        <item quantity="other">%1$s – %2$d importerade LUT:ar eller typsnitt som projektet använder kom inte med och saknas på andra ställen</item>
+    </plurals>
+    <plurals name="projectcontroller_resources_not_brought">
+        <item quantity="one">%1$s – %2$d LUT eller typsnitt som projektet använder fanns inte i filen</item>
+        <item quantity="other">%1$s – %2$d LUT:ar eller typsnitt som projektet använder fanns inte i filen</item>
+    </plurals>
     <string name="projectcontroller_imported_name">%1$s (importerad)</string>
     <string name="projectcontroller_version_name">%1$s (%2$s)</string>
     <string name="projectcontroller_version_restored">Återställd som nytt projekt: ”%1$s” – projektet självt är oförändrat</string>
@@ -96,8 +109,10 @@
     <string name="projectcontroller_sync_failed">Kunde inte synka på ljudet: %1$s</string>
     <string name="projectcontroller_import_project_failed">Kunde inte importera projektet: %1$s</string>
     <string name="projectcontroller_not_a_package">filen är inte ett Klipp-projekt</string>
+    <string name="projectcontroller_package_newer">det gjordes av en nyare version av Klipp – uppdatera Klipp för att öppna det</string>
     <string name="projectcontroller_import_no_space">det finns inte tillräckligt med ledigt utrymme på telefonen för att packa upp det (det behöver ungefär filens storlek, med 100 MB över)</string>
     <string name="projectcontroller_package_too_large">projektet är för stort för ett Klipp-projektpaket</string>
+    <string name="projectcontroller_copy_save_failed">Projektet kunde inte sparas, så ingen kopia gjordes – de senaste ändringarna hade saknats i den. Frigör lite utrymme på telefonen och försök igen.</string>
     <string name="projectcontroller_duplicate_failed">Kunde inte kopiera projektet: %1$s</string>
     <string name="projectcontroller_open_another_first">Öppna ett annat projekt först</string>
     <string name="projectcontroller_change_failed">Kunde inte ändra: %1$s</string>
@@ -233,4 +248,6 @@
     <string name="projectcontroller_undo_delete_caption_tracks">Ta bort tomma undertextspår</string>
     <string name="projectcontroller_relinked">Hittade %1$d av %2$d saknade filer</string>
     <string name="projectcontroller_relink_failed">%1$s gick inte att öppna</string>
+    <string name="analysis_not_kept">Inte använt: projektet eller klippet ändrades under tiden</string>
+    <string name="analysis_left_project">Avbrutet: ett annat projekt skulle öppnas</string>
 </resources>

@@ -27,6 +27,11 @@ import java.nio.ByteBuffer
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class LiveLevelScopeTest {
+    // (export compositions built here without the export's wait for each file's audio check: their files count as
+    // checked and in time – AudioStreams.await is AudioTimingPlaybackTest's)
+    @org.junit.Before fun checkedInTime() { se.gendut.klipp.engine.AudioStreams.timingForTest = { se.gendut.klipp.engine.AudioStreams.Timing.REGULAR } }
+    @org.junit.After fun noTimingHook() { se.gendut.klipp.engine.AudioStreams.timingForTest = null }
+
     @After fun noDrag() = LiveLevel.clear()
 
     private val uriOf: (Long) -> Uri? = { Uri.parse("file:///m/$it.mp4") }
@@ -116,7 +121,11 @@ class LiveLevelScopeTest {
         assertEquals(base, gains(comp))
     }
 
-    /** The track's volume ramps (after the effects) never apply a clip's drag, so it isn't heard twice. */
+    /**
+     * The old path (the continuous mix switched off – the default – or a project it can't play): the track's volume ramps
+     * (after the effects) never apply a clip's drag, so it isn't heard twice. (The continuous mix: the level once, before
+     * the clip's chain – LivePreviewTest.aDraggedLevelIsHeardOnItsClipAlone.)
+     */
     @Test fun theDragIsAppliedOncePerPiece() {
         val s = snap(withFx = true)
         val comp = preview(s, "p1", FxRegistry(FakeFx))

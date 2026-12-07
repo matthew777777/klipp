@@ -9,6 +9,19 @@ The fork's priority: log video, above all from George's camera mods for the Xiao
 other log profiles, HLG out); their Dolby Vision video next. All while staying a general video editor for any phone
 and any footage.
 
+## 0.23.0-alpha.13-17u.1
+
+Based on Klipp 0.23.0-alpha.13 - alpha.11 and alpha.13 merged (see Klipp's changelog: among them one continuous
+sound in the preview and the export, saving, importing, copying and deleting projects made safer, sound that starts
+late or has gaps played in time from a stand-in, and Auto captions as one job that can be cancelled). Everything below
+was tested on a Xiaomi 17 Ultra.
+
+- The export card's ring counts the sound's mixing first ("Mixing sound…" under the project's name), then the picture
+  with its elapsed and left times and speed.
+- A Rawr .rraw just developed (placeholder, quick develop, full develop) while its EI panel was opened could close the
+  app once ("the continuous mix … was replaced"): a playback built for a sound mix replaced meanwhile now reads nothing
+  and the next rebuild plays, instead of closing.
+
 ## 0.23.0-alpha.10-17u.1
 
 Based on Klipp 0.23.0-alpha.10 - alpha.8, alpha.9 and alpha.10 merged (see Klipp's changelog: among them Dolby

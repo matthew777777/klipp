@@ -246,6 +246,8 @@ data class ClipProps(
     val clipEnd: Float = 0f,
     /** Audio effects (the engine's rack). */
     val afx: List<se.gendut.klipp.engine.AfxSnap> = emptyList(),
+    /** The clip plays its media backwards: the keyframe lanes and graphs turn the keyframes' holds and eases round. */
+    val reverse: Boolean = false,
 ) {
     val isTitle get() = title != null
 }
@@ -289,11 +291,15 @@ data class DuckMark(val base: Double, val keys: List<Pair<Long, Double>>) {
     }
 }
 
-data class ClipLevel(val db: Float, val kf: List<UiKf> = emptyList()) {
+data class ClipLevel(
+    val db: Float, val kf: List<UiKf> = emptyList(),
+    /** The clip plays its media backwards: its keyframes' holds and eases turn round on the timeline (see segmentValue). */
+    val reversed: Boolean = false,
+) {
     private val keys = kf.sortedBy { it.t }.map { se.gendut.klipp.engine.Kf(it.mt, it.t.toDouble(), it.v, it.interp, it.inInf, it.outInf) }
     val animated get() = keys.isNotEmpty()
     /** The level at timeline time [t], evaluated as the engine does. */
-    fun at(t: Float): Float = keys.valueAt(t.toDouble())?.toFloat() ?: db
+    fun at(t: Float): Float = keys.valueAt(t.toDouble(), reversed = reversed)?.toFloat() ?: db
 
     companion object {
         /** The level range the line edits (as the clip's volume slider). */
@@ -457,8 +463,14 @@ interface PropsBackend {
     fun removeAudioFx(id: Long, index: Int) {}
     fun toggleAudioFx(id: Long, index: Int) {}
     fun setAudioFxParam(id: Long, index: Int, param: String, value: Double) {}
-    /** Several parameters at once (one undo step) – e.g. an EQ handle that changes frequency and level. */
-    fun setAudioFxParams(id: Long, index: Int, values: Map<String, Double>) { values.forEach { (k, v) -> setAudioFxParam(id, index, k, v) } }
+    /**
+     * Several parameters at once (one undo step) – e.g. an EQ handle that changes frequency and level. [written]: called
+     * once the engine has them, with the edit serial of the snapshot the write made (F68: a save's identity), or −1 when
+     * the write made no newer snapshot (it failed, or changed nothing).
+     */
+    fun setAudioFxParams(id: Long, index: Int, values: Map<String, Double>, written: ((Long) -> Unit)? = null) { values.forEach { (k, v) -> setAudioFxParam(id, index, k, v) } }
+    /** A clip's volume set (as [setProps]); [written] as [setAudioFxParams]'s. */
+    fun setLevel(id: Long, levelDb: Float, written: ((Long) -> Unit)? = null) = setProps(id, levelDb = levelDb)
     fun setCaptionsVisible(visible: Boolean)
     val captionsVisible: Boolean
     val hasCaptionTrack: Boolean
@@ -504,10 +516,16 @@ fun Clip.roomBefore(): Float {
     return ((if (reverse) srcLen - (srcIn + length * sp) else srcIn) / sp).coerceAtLeast(0f)
 }
 
-/** How far (timeline s) the clip's end may be pulled out to the right (see [roomBefore]; a reversed clip's end reads into what is before its source in). */
+/**
+ * How far (timeline s) the clip's end may be pulled out to the right (see [roomBefore]; a reversed clip's end reads into
+ * what is before its source in). A freeze frame needs no material there either – its held time plus its length at the
+ * clip's speed may pass the file's end, and the engine sets it no file limit; reversed, the engine still moves its source
+ * in back as the end goes out (and a roll takes no more than that), so it keeps that limit.
+ */
 fun Clip.roomAfter(): Float {
+    if (hold && !reverse) return Float.MAX_VALUE
     val sp = abs(speed).coerceAtLeast(1e-6f)
-    return ((if (reverse && !hold) srcIn else srcLen - (srcIn + length * sp)) / sp).coerceAtLeast(0f)
+    return ((if (reverse) srcIn else srcLen - (srcIn + length * sp)) / sp).coerceAtLeast(0f)
 }
 
 /** The longest the ripple cascade lets its last clip wait (ms). */
@@ -662,6 +680,18 @@ class EditorState(initial: List<Clip> = initialClips()) {
     var trackVolKf by mutableStateOf<List<List<Pair<Float, Float>>>>(emptyList())
     /** An audio effect slider is being dragged: (clip, effect index, parameter, value) to the playback chains. */
     var onFxLive: ((Long, Int, String, Double) -> Unit)? = null
+    /** An audio effect slider's drag called off: (clip, effect index, parameter, its saved value) – the drag must not stay. */
+    var onFxCancel: ((Long, Int, String, Double) -> Unit)? = null
+    /**
+     * Audio effect values are written: (clip, effect index, parameter → value) – the live controls' saving (F68); what it
+     * returns is the write's callback ([PropsBackend.setAudioFxParams]'s `written`).
+     */
+    var onFxSaving: ((Long, Int, Map<String, Double>) -> ((Long) -> Unit)?)? = null
+    /**
+     * A clip's volume is written: (clip, the change in dB from its saved level at the playhead – the slider's space, a
+     * keyframe's there): as [onFxSaving].
+     */
+    var onLevelSaving: ((Long, Float) -> ((Long) -> Unit)?)? = null
     var transitions by mutableStateOf(listOf<UiTransition>())
     /** Selected transition (tap it in the timeline). */
     var selectedTransition by mutableStateOf<Long?>(null)

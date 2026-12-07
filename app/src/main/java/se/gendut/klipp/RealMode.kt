@@ -336,9 +336,11 @@ fun ProgramMonitor(
             // long-press "Program" = diagnostics (which path playback takes, the layers, timings). Not on the color page:
             // its own labels lie in that corner (which side is the still when comparing, the scopes)
             var diag by remember { mutableStateOf(false) }
+            // (F68: the continuous mix's state beside it – the reason and the error in the diagnostics)
+            val mixLabel = mixStatusLabel()
             if (gs?.active != true) Column(Modifier.align(Alignment.TopStart).padding(10.dp)) {
                 Text(
-                    stringResource(R.string.realmode_program) +
+                    stringResource(R.string.realmode_program) + (mixLabel?.let { " · $it" } ?: "") +
                         se.gendut.klipp.engine.Proxies.progress.values.let { v -> if (v.isEmpty()) "" else " · " + stringResource(R.string.realmode_proxy_status, v.firstOrNull { it >= 0 }?.let { "$it %" } ?: stringResource(R.string.realmode_proxy_queued)) + (if (v.size > 1) " (${v.size})" else "") },
                     color = K.OnSurface, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(Color(0x99000000))
@@ -377,7 +379,7 @@ fun ProgramMonitor(
                                 "at the playhead: " + (if (rendered) "pre-rendered file" else "live, ${layers.size} video layer(s)") +
                                     layers.joinToString("") { (n, c) -> controller.uriOf(c.item)?.let { u -> "\n  $n: " + if (se.gendut.klipp.engine.Proxies.videoUri(u) != u) "proxy" else "original" } ?: "" } + "\n"
                             }
-                            text = playback.diagnostics() + here + clipInfo + se.gendut.klipp.engine.Proxies.describe() + se.gendut.klipp.engine.ProRes.describe() + SyncStats.describe()
+                            text = playback.diagnostics() + here + "continuous sound: ${se.gendut.klipp.engine.mix.ContinuousPreview.lastState}\n" + clipInfo + se.gendut.klipp.engine.Proxies.describe() + se.gendut.klipp.engine.ProRes.describe() + SyncStats.describe()
                             kotlinx.coroutines.delay(250)
                         }
                     }
@@ -450,6 +452,13 @@ fun PlaybackSync(
     }
     // a proxy became ready (or was turned on/off): switch files while playback is stopped
     // (or a source's size became known: the film's reference and the preview's downscale, see SourceSizes)
+    // a LUT imported (also under a name in use) or deleted: the passes take its values again ([ProgramPlayback.update]
+    // publishes them; a paused frame is drawn again) – playing or not
+    val lutRevision = se.gendut.klipp.engine.LutStore.revision
+    val lutSeen = remember { intArrayOf(lutRevision) }
+    LaunchedEffect(lutRevision) {
+        if (lutRevision != lutSeen[0]) { lutSeen[0] = lutRevision; playback.refresh(state.playhead.toDouble()) }
+    }
     LaunchedEffect(se.gendut.klipp.engine.Proxies.revision, se.gendut.klipp.engine.Perf.hdrRevision, se.gendut.klipp.engine.VideoPipeline.previewShort, se.gendut.klipp.engine.VideoPipeline.renderFull, se.gendut.klipp.engine.SourceSizes.revision, state.playing) {
         if (!state.playing) playback.refresh(state.playhead.toDouble())
     }
@@ -517,11 +526,13 @@ fun PlaybackSync(
                 } else stuckFrames = 0
                 lastPos = pos
             }
-            playback.pause()
+            // (F68: the playhead where playback left it – moved by nothing else – is where the sound paused)
+            playback.pause(state.playhead.takeIf { it == loopHead[0] }?.toDouble())
         } else {
             // (the effect that played is cancelled when playing turns off – the pause is handled here)
             val wasPlaying = playback.player.playWhenReady
-            playback.pause()
+            // (F68: the playhead where playback left it – moved by nothing else – is where the sound paused)
+            playback.pause(state.playhead.takeIf { it == loopHead[0] }?.toDouble())
             if (wasPlaying && playback.hasContent && state.playhead == loopHead[0]) {
                 // the picture where the playhead stands: when paused, the player had already released frames up to 1–3 ahead
                 // of the position the loop last read (measured with frame-coded clips: 14 of 15 pauses showed a later frame
@@ -532,7 +543,7 @@ fun PlaybackSync(
                 val snapped = playheadSec((Math.round(minOf(playback.positionSec, end) * fps) / fps).toFloat(), fps)
                 pauseSnap = snapped.toFloat()
                 state.playhead = snapped.toFloat()
-                playback.seek(snapped)
+                playback.seek(snapped, moves = false)
             }
         }
     }
@@ -618,7 +629,9 @@ fun PlaybackSync(
                 kotlinx.coroutines.delay(100)
                 val p = playback.player
                 val now = p.currentPosition
-                if (now == last) still++ else still = 0
+                // (F68: the preview's continuous mix with nothing ready yet – a session opening – isn't a stall: a seek on
+                // would start it over. Its time isn't counted: a stall that lasts once the mix is ready is seen 0.3 s after)
+                if (now == last && !se.gendut.klipp.engine.mix.MixPreview.anyWaiting) still++ else still = 0
                 last = now
                 // (real buffering always loads – buffering without loading is the stall: 0.3 s of it is enough to tell,
                 // a second cost a visible hitch every time, seen on the vivo with 4K APV just after a cut)
@@ -658,6 +671,12 @@ fun PlaybackSync(
                 line != null && lineClip != null -> se.gendut.klipp.engine.LiveLevel.set(project, lineClip, line)
                 live != null && committed != null -> se.gendut.klipp.engine.LiveLevel.set(project, live.id, live.levelDb - committed)
                 else -> se.gendut.klipp.engine.LiveLevel.clear()
+            }
+            // (F68: the continuous mix hears the same drag through its live controls)
+            when {
+                line != null && lineClip != null -> playback.mixPreview.liveLevel(lineClip, line)
+                live != null && committed != null -> playback.mixPreview.liveLevel(live.id, (live.levelDb - committed).toFloat())
+                else -> playback.mixPreview.liveLevel(null, null)
             }
         }
     }
@@ -725,12 +744,15 @@ fun SourcePanel(
     val scope = rememberCoroutineScope()
     // the same clip already loaded (e.g. after the phone was rotated) → continue where we were
     var pos by remember(m) { mutableStateOf(if (source.currentItem == m.id) source.positionSec else (m.markIn ?: 0.0)) }
-    var markIn by remember(m) { mutableStateOf(m.markIn) }
-    var markOut by remember(m) { mutableStateOf(m.markOut) }
-    var playing by remember(m) { mutableStateOf(false) }
-    // (the rate the frames are at, measured from the file when probed – see MediaProbe.rateOf)
-    val fps = se.gendut.klipp.engine.MediaProbe.frameRate(uri, m.fps)
+    // (the rate the frames are at, measured from the file when probed – see MediaProbe.rateOf; the marks are stored on
+    // the same frames, see MediaProbe.markRate)
+    val fps = se.gendut.klipp.engine.MediaProbe.markRate(uri, m) ?: m.fps
     val frame = 1.0 / (if (fps > 1) fps else 25.0)
+    var markIn by remember(m) { mutableStateOf(m.markIn) }
+    // (the stored Out is one of the engine's frames short of the clip's end: shown as the start of this monitor's last
+    // frame – again when a probe changes the rate – see FrameTime.shownMarkOut)
+    var markOut by remember(m, fps) { mutableStateOf(m.markOut?.let { se.gendut.klipp.engine.FrameTime.shownMarkOut(it, fps, m.fps.takeIf { m.hasVideo }) }) }
+    var playing by remember(m) { mutableStateOf(false) }
     // the Text view instead of the picture, and its marked sentences
     var textMode by remember(m) { mutableStateOf(text != null && state.sourceInText) }
     LaunchedEffect(m) { state.sourceInText = false }
@@ -1014,7 +1036,7 @@ fun ScrubBar(
 // ------------------------------------------------------------------ export
 
 @Composable
-fun ExportOverlay(progress: Int?, modifier: Modifier = Modifier, onCancel: () -> Unit = {}) {
+fun ExportOverlay(progress: Int?, modifier: Modifier = Modifier, mixing: Int? = null, onCancel: () -> Unit = {}) {
     AnimatedVisibility(progress != null, enter = fadeIn(), exit = fadeOut(), modifier = modifier) {
         Box(Modifier.fillMaxSize().background(Color(0xE6000000)).clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { }, contentAlignment = Alignment.Center) {
             // Klipp Lab: the end of an edit gets its own moment - a ring that fills with the export, the percentage
@@ -1036,13 +1058,19 @@ fun ExportOverlay(progress: Int?, modifier: Modifier = Modifier, onCancel: () ->
                     Spacer(Modifier.height(2.dp))
                     Text(sum, color = K.OnSurfaceVar, fontSize = 12.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 }
+                if (mixing != null) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(stringResource(R.string.realmode_export_mixing, mixing), color = K.OnSurfaceVar, fontSize = 12.sp,
+                        modifier = Modifier.testTag("exportMixing"))
+                }
                 Spacer(Modifier.height(22.dp))
-                val pc = progress ?: 0
+                // (F68: the sound is mixed first – its own progress, said as such)
+                val pc = mixing ?: progress ?: 0
                 val p by animateFloatAsState(pc / 100f, spring(1f, 120f), label = "ep")
                 Box(Modifier.size(184.dp), contentAlignment = Alignment.Center) {
                     ExportRing(p, Modifier.fillMaxSize())
                     Row(verticalAlignment = Alignment.Bottom) {
-                        Text("$pc", color = K.OnSurface, fontSize = 54.sp, fontWeight = FontWeight.ExtraBold,
+                        Text("$pc", color = K.OnSurface, fontSize = 54.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.testTag("exportProgress"),
                             style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"))
                         Text("%", color = K.OnSurfaceVar, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 11.dp, start = 2.dp))
                     }
@@ -1059,8 +1087,8 @@ fun ExportOverlay(progress: Int?, modifier: Modifier = Modifier, onCancel: () ->
                 val sec = if (t0 > 0) (now - t0) / 1e9 else 0.0
                 fun mmss(s: Double) = "%d:%02d".format(s.toInt() / 60, s.toInt() % 60)
                 val frames = se.gendut.klipp.engine.ExportJobs.frames
-                val left = if (pc in 2..99 && sec >= 1) mmss(sec * (100 - pc) / pc) else "–"
-                val fps = if (frames > 0 && pc >= 1 && sec >= 2) "%.0f".format(frames * pc / 100.0 / sec) else "–"
+                val left = if (mixing == null && pc in 2..99 && sec >= 1) mmss(sec * (100 - pc) / pc) else "–"
+                val fps = if (mixing == null && frames > 0 && pc >= 1 && sec >= 2) "%.0f".format(frames * pc / 100.0 / sec) else "–"
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(K.OnSurface.copy(alpha = 0.06f)).padding(vertical = 12.dp)
                     .testTag("export:pace"), horizontalArrangement = Arrangement.SpaceEvenly) {
                     ExportStat("Elapsed", if (sec >= 1) mmss(sec) else "0:00")
@@ -1072,6 +1100,23 @@ fun ExportOverlay(progress: Int?, modifier: Modifier = Modifier, onCancel: () ->
                 FlatTextButton(onClick = onCancel, modifier = Modifier.testTag("exportCancel")) { Text(stringResource(R.string.app_cancel)) }
             }
         }
+    }
+}
+
+/**
+ * The preview's continuous mix as said beside "Program" (test builds, the switch on): preparing; continuous; the old
+ * path (a project it can't play – a decision made before it plays); failed (an error: no sound, never the old path
+ * instead). Null: off.
+ */
+@Composable
+internal fun mixStatusLabel(): String? {
+    val s = se.gendut.klipp.engine.mix.ContinuousPreview.shown
+    return when {
+        s == "off" -> null
+        s == "preparing" -> stringResource(R.string.realmode_mix_preparing)
+        s.startsWith("old path") -> stringResource(R.string.realmode_mix_old_path)
+        s.startsWith("failed") -> stringResource(R.string.realmode_mix_failed)
+        else -> stringResource(R.string.realmode_mix_continuous)
     }
 }
 
@@ -1152,7 +1197,7 @@ fun usesBlendModes(): Boolean = LocalGradeState.current?.grades?.values?.any { i
  */
 @Composable
 fun rememberWholeLook(controller: se.gendut.klipp.engine.ProjectController, playback: ProgramPlayback, state: EditorState, gs: GradeState?): Boolean {
-    val plan = rememberPreviewPlan(controller, { gs?.grades?.get(it) }, gs?.revision)
+    val plan = rememberPreviewPlan(controller, state, { gs?.grades?.get(it) }, gs?.revision)
     val whole = android.os.Build.VERSION.SDK_INT >= 33 && se.gendut.klipp.engine.GpuGrade.supported && !se.gendut.klipp.engine.GpuGrade.broken &&
         !playback.look.isNeutral && plan?.needsCompositor == true
     LaunchedEffect(whole) {
