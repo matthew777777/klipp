@@ -9,6 +9,8 @@
 
 ## 🧪 What Klipp Lab adds
 
+📖 **New here?** Start with the [guide](docs/GUIDE.md): what to do with each kind of file, step by step.
+
 Its focus: **log video, RAW video and HDR** from phone cameras, graded and exported on the phone.
 
 ### 📸 RAW video in
