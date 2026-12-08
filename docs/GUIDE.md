@@ -4,6 +4,9 @@ New to Klipp Lab, log or RAW video? Start here. Find the kind of file you have, 
 Everything here works on the phone, offline. Tip: **hold any button, tool or slider name for a moment** to see what it
 does.
 
+Screenshots from a Xiaomi 17 Ultra (home scenes blurred). The Edit, Color, Title and Captions screenshots are
+Flabbjaxaren's, from Klipp's own docs.
+
 - [1 · What kind of file do I have?](#1--what-kind-of-file-do-i-have)
 - [2 · Normal video (SDR)](#2--normal-video-sdr)
 - [3 · HDR video: HLG, PQ, Dolby Vision](#3--hdr-video-hlg-pq-dolby-vision)
@@ -25,6 +28,8 @@ does.
 ---
 
 ## 1 · What kind of file do I have?
+
+<p><img src="guide/02-import-badges.jpg" width="260"> <img src="guide/01-clip-details.jpg" width="260"></p>
 
 Open a project and tap **Import**. Each card has a badge that says what the file is:
 
@@ -108,6 +113,8 @@ always needs a conversion to look normal - in Klipp Lab, an **OpenDRT** node.
 5. Export: **SDR · Rec.709**, or for HDR screens **HLG · OpenDRT** / **Dolby Vision · OpenDRT** - the same grade gives
    both ([14](#14--exporting)).
 
+<p><img src="guide/12-settings-xiaomi.jpg" width="240"> <img src="guide/03-ei-chip.jpg" width="240"> <img src="guide/04-opendrt.jpg" width="240"></p>
+
 More on OpenDRT (Look, Tonescale, Mid grey, white point, Display): see the OpenDRT guide in the README.
 
 ---
@@ -141,11 +148,16 @@ RAW is the sensor's data before the phone makes a picture: the most room to grad
 
 4. The clips go on the timeline. Each starts with an OpenDRT node from its log. Grade as log ([4](#4--log-video)).
 
+<p><img src="guide/16-raw-tab.jpg" width="260"> <img src="guide/15-develop-raw.jpg" width="260"></p>
+
 ### Changing the exposure later (Develop at EI)
 
 Color → the clip's **EI chip** → pick an EI. It shows at once as a **preview** ("Preview only - tap Develop to put it
 into the file"). Tap **Develop** to develop it again from the RAW at that EI; the clip switches when it's done and
 keeps its grade. A pasted grade carries the EI to other RAW clips.
+
+<p><img src="guide/05-develop-at-ei.jpg" width="260"></p>
+
 
 ### Good to know
 
@@ -156,6 +168,8 @@ keeps its grade. A pasted grade carries the EI to other RAW clips.
 ---
 
 ## 6 · Editing on the timeline
+
+<p><img src="screenshots/edit.png" width="260"></p>
 
 Up to six video and ten audio tracks. Everything can be undone (**two-finger tap = undo, three = redo**).
 
@@ -194,6 +208,8 @@ Select a clip → **Speed** in the bar at the bottom. Speeds are in percent: 100
 | **Freeze** | Holds one frame as a still picture |
 | **Reverse** | Plays the clip backwards |
 
+<p><img src="guide/06-speed.jpg" width="260"></p>
+
 For the smoothest slow motion, record at a high frame rate (120 fps) and use **Slow-mo**, rather than slowing a
 normal clip down.
 
@@ -201,17 +217,19 @@ normal clip down.
 
 ## 8 · Motion, keyframes and layers
 
-Select a clip and open **Properties**:
+Select a clip and tap **Picture** in the bar at the bottom:
 
-| Section | What it does |
+| Tab | What it does |
 |---|---|
-| **Motion** | Position X / Y, Scale, Rotation - or drag, pinch and rotate directly in the picture |
-| **Opacity**, **Volume** | How visible / how loud |
-| **Fade** | In and Out |
-| **Movement** | Presets: **Zoom in**, **Zoom out**, **Punch-in**, **Shake** - made as ordinary keyframes you can still change |
-| **Green screen** | Green or blue key, with Tolerance, Softness and Spill removal - put the clip on a track above what should show through |
-| **Blend mode** | Blends with the tracks below |
+| **Position** | Position X / Y, Scale, Rotation - or drag, pinch and rotate directly in the picture. **Movement** presets: **Zoom in**, **Zoom out**, **Punch-in**, **Shake** - made as ordinary keyframes you can still change |
+| **Crop** | What of the picture shows |
+| **Blend** | Opacity, and the blend mode with the tracks below |
+| **Keying** | Green screen: green or blue, with Tolerance, Softness and Spill removal - put the clip on a track above what should show through |
 | **Mask** | Rectangle or ellipse, Invert, with keyframes and tracking |
+| **Stabilize**, **Motion blur** | The camera's movement steadied, or smeared as from a 180° shutter |
+| **Fade** | In and Out |
+
+A clip's sound level: **Volume** in the same bar.
 
 **Keyframes** (any value that can move over time):
 1. Tap the **stopwatch** before the value's name (**Animate**): it lights up - the value now changes over time.
@@ -220,6 +238,9 @@ Select a clip and open **Properties**:
 4. Under the slider, a lane shows the keyframes as diamonds: tap to jump there, drag one to move it, **long-press** for
    its menu - **Interpolation** (**Linear**, **Easy ease**, **Ease in**, **Ease out**, **Hold**) or remove.
 5. **Show graph** gives the value as a curve: drag a point to change the value, a handle for a softer or sharper move.
+
+<p><img src="guide/07-keyframes.jpg" width="260"></p>
+
 
 **More:** **Auto reframe** (a clip zoomed to fill the frame and
 following the face - e.g. 16:9 footage in a 9:16 project), **Follow person** (tap a person in the picture), **Motion
@@ -230,9 +251,10 @@ at the frame's edge, so no black shows.
 
 ## 9 · Transitions and effects
 
-**Transitions** between two clips: **Cross dissolve**, **Dip to black**, **Dip to white**, **Cinema** (night falls),
-**Push**, **Zoom**, **Whip**, **Whip vertical**, **Rotate**, **Light leak**. Fades at a clip's start and end: Properties
-→ **Fade** (In / Out).
+**Transitions:** tap the cut between two clips on the same track (cut a clip by swiping down through it), and the **Transition** bar opens with its length (0.5 s, 1 s, 2 s) and: **Cross dissolve**, **Dip to black**, **Dip to white**, **Cinema** (night falls),
+**Push**, **Zoom**, **Whip**, **Whip vertical**, **Rotate**, **Light leak**. Fades at a clip's start and end: Picture → **Fade** (In / Out).
+
+<p><img src="guide/08-transitions.jpg" width="260"></p>
 
 **Picture effects** live in the Color page's nodes, so they can be combined and keyframed like a grade:
 
@@ -244,7 +266,7 @@ at the frame's edge, so no black shows.
 | **Look** | Color → a node, or over the whole timeline |
 | **Film**: grain, halation, diffusion filters | Color → a node ([13](#13--film-spektrafilm)) |
 | **Motion blur** | From the clip's own motion, as from a 180° shutter |
-| **Green screen**, **Blend mode**, **Mask** | Properties ([8](#8--motion-keyframes-and-layers)) |
+| **Keying** (green screen), **Blend**, **Mask**, **Stabilize** | Picture ([8](#8--motion-keyframes-and-layers)) |
 
 **Sound effects:** see [11](#11--sound).
 
@@ -253,6 +275,8 @@ at the frame's edge, so no black shows.
 ## 10 · Titles and captions
 
 ### Titles
+
+<p><img src="screenshots/title.png" width="260"></p>
 
 Add a title in three steps: **1 · Text**, **2 · Look**, **3 · How it comes in**.
 
@@ -273,6 +297,8 @@ Add a title in three steps: **1 · Text**, **2 · Look**, **3 · How it comes in
 
 ### Captions
 
+<p><img src="screenshots/captions.png" width="260"></p>
+
 - **From speech:** **Auto-generate captions** - speech becomes text on the phone, nothing is sent anywhere. Whisper in
   about 100 languages (a one-time model download).
 - **Write:** type what is said; each line goes in at the playhead and the next follows on.
@@ -285,7 +311,7 @@ Add a title in three steps: **1 · Text**, **2 · Look**, **3 · How it comes in
 
 - **Volume lines** on the clips: tap for a keyframe, drag the line or a keyframe, double tap to delete.
 - **Mixer** with automation, **Loudness** measurement, **Ducking** (the music goes down under speech).
-- **Effects** on clips and tracks:
+- **Effects:** tap **Audio** at the top → **Effects**; pick a track (A1, A2…) and add an effect - it applies to every clip on the track, after each clip's own effects:
 
 | Effect | What it does |
 |---|---|
@@ -297,12 +323,16 @@ Add a title in three steps: **1 · Text**, **2 · Look**, **3 · How it comes in
 | **Voice pitch** | Higher or lower voice without changing its speed |
 | **Echo**, **Chorus** | Repeats the sound / a thicker, doubled sound |
 
+<p><img src="guide/14-sound-effects.jpg" width="260"></p>
+
 - **Voice-over** (record over the picture), **Text to speech** with the phone's voices, built-in **sound effect
   packs**, **sync by sound** with a separate recorder.
 
 ---
 
 ## 12 · Grading in a few steps
+
+<p><img src="screenshots/color.png" width="260"></p>
 
 The Color page works with **nodes**, left to right, each on the result of the one before - as in DaVinci Resolve. For a
 full walk-through: **Settings → Grading for beginners** (Steps, Film, LUTs, Tips).
@@ -337,6 +367,8 @@ halation and diffusion. Two ways to use it:
 | **Whole film** | The film's and paper's colours and contrast, grain, halation, diffusion - the whole finished look | No: it's the last rendering. Put it in the **last node**, no OpenDRT with or after it | SDR only |
 | **Effects only** | Just grain, halation, diffusion, glare and sharpness - your own colours stay | Yes: the node can go anywhere, OpenDRT keeps the colours | SDR or HLG |
 
+<p><img src="guide/09-film.jpg" width="260"></p>
+
 - **Choosing:** the cards show the current frame through each film, paper and filter. **Tap** one to use it, **hold**
   it to see it on the big picture without changing anything.
 - **Input colour space:** the film must read the clip as it was recorded. A log clip read as Rec.709 comes out flat
@@ -362,6 +394,8 @@ Tap the export arrow (top right). Exports are saved in `Movies/Klipp`, or in the
 | **Quality (bitrate)** | Low, Standard, High, Max, or Custom Mbps | Standard / High |
 | **Resolution, Frame rate** | The project's, or another | Project |
 | **Audio** | With audio / No audio | - |
+
+<p><img src="guide/10-export-color.jpg" width="260"> <img src="guide/11-export-video.jpg" width="260"></p>
 
 **HLG and Dolby Vision from a grade:** clips whose grade ends in an OpenDRT node get the full HDR range. Everything else
 (ungraded clips, a film or LUT last, titles, captions) goes in converted from SDR. The export says which clip doesn't
@@ -392,6 +426,8 @@ end in OpenDRT, and why.
 | RAW clip offline | Its develop was cleared in Storage | Import the RAW again |
 | Phone full | Renders, proxies, caches and RAW develops | **Settings → Storage**: what the app keeps on the phone, with a Clear for each kind |
 | Clip names like `28.mp4` | Imported through the system photo picker, which hides names | Import from Klipp's own picker or the Files app |
+
+<p><img src="guide/13-storage.jpg" width="260"></p>
 
 Still stuck? Ask in the Telegram group, or open an issue on GitHub with the app's version and what you did.
 
