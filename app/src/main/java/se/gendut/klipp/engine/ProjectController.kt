@@ -230,6 +230,8 @@ class ProjectController(
 
     /** Set by the UI: opens the file picker for captions. */
     var captionPicker: (() -> Unit)? = null
+    /** Asks where to save a file named as given; the callback gets the place (null: called off). Set by the app. */
+    var captionSaver: ((String, (Uri?) -> Unit) -> Unit)? = null
 
     /**
      * The file to decode for a media item; negative ids = reversed clips' files ([Reversals]). A ProRes source decodes
@@ -2231,7 +2233,9 @@ class ProjectController(
     private fun isSchemaBackup(name: String) = SCHEMA_BACKUP.matches(name)
 
     /** All saved projects, most recently modified first (including those archived before the projects page). */
-    fun listProjects(): List<ProjectInfo> = projectDir.listFiles { f -> f.name.endsWith(".fcproj") && !isSchemaBackup(f.name) }.orEmpty().map { f ->
+    fun listProjects(): List<ProjectInfo> = projectDir.listFiles { f -> f.name.endsWith(".fcproj") && !isSchemaBackup(f.name) &&
+        // (a delete a death cut short: being finished by the next sweep – M9, ProjectStore – not listed meanwhile)
+        !File(projectDir, f.name.removeSuffix(".fcproj") + ".deleting").exists() }.orEmpty().map { f ->
         val id = f.name.removeSuffix(".fcproj")
         val meta = runCatching { JSONObject(java.io.File(projectDir, "$id.media.json").readText()).optJSONObject("meta") }.getOrNull()
         val name = meta?.optString("name").orEmpty().ifBlank {
@@ -2769,6 +2773,9 @@ class ProjectController(
         // (set before the save waits: a second tap meanwhile doesn't start another)
         packProgress = 0f
         var doc: Uri? = null
+        // (the backup is recorded as the project's last: from then on it is a backup, kept whatever comes after – F128:
+        // a cancellation as the work came back from the IO thread deleted the file the record still named)
+        val recorded = java.util.concurrent.atomic.AtomicBoolean(false)
         try {
             val c = pairForCopy(id) ?: return@launch
             val now = System.currentTimeMillis()
@@ -2790,21 +2797,23 @@ class ProjectController(
                 val fp = Backups.fingerprint(c.project, c.side, Backups.resources(c.project, c.side,
                     File(context.filesDir, "luts"), File(context.filesDir, "fonts"), packed = w.resourceSha))
                 Backups.record(context, id, Backups.Last(now, file, fp, complete = w.unreadable.isEmpty() && w.missingResources.isEmpty()))
+                recorded.set(true)
                 w
             }
             projectsRevision++
             onMessage(resourcesLeftOut(if (w.unreadable.isEmpty()) Str.t(R.string.projectcontroller_backup_done, Backups.folderName(context, tree))
                 else Str.t(R.string.projectcontroller_backup_incomplete, w.unreadable.size), w.missingResources.size))
         } catch (e: CancellationException) {
-            doc?.let { d -> runCatching { android.provider.DocumentsContract.deleteDocument(context.contentResolver, d) } }
+            if (!recorded.get()) doc?.let { d -> runCatching { android.provider.DocumentsContract.deleteDocument(context.contentResolver, d) } }
+            else projectsRevision++
             throw e
         } catch (e: FolderLost) {
             Backups.clearFolder(context)
             projectsRevision++
             onMessage(Str.t(R.string.projectcontroller_backup_folder_lost))
         } catch (e: Exception) {
-            // only the new file is removed; earlier backups were never opened
-            doc?.let { d -> runCatching { android.provider.DocumentsContract.deleteDocument(context.contentResolver, d) } }
+            // only the new file is removed (not once it is recorded); earlier backups were never opened
+            if (!recorded.get()) doc?.let { d -> runCatching { android.provider.DocumentsContract.deleteDocument(context.contentResolver, d) } }
             onMessage(Str.t(R.string.projectcontroller_backup_failed, if (e is PackageTooLarge) Str.t(R.string.projectcontroller_package_too_large) else e.message.orEmpty()))
         } finally {
             packProgress = null
@@ -3234,30 +3243,40 @@ class ProjectController(
     /** Remove all the sequence's markers (one undo step). */
     fun clearMarkers() = run("markers.clearAll", JSONObject().put("target", "program"))
 
-    /** Markers on the beat of the clip's sound, within the clip (one undo step). */
+    /**
+     * Markers on the beat of the clip's sound, within the clip (one undo step). The sound is the one the clip plays: its
+     * stream and channels (F129: the file's first stream, all channels mixed, was analysed – a camera file's other
+     * microphone, say). The beats are found in source time and placed by the clip as it is when they land: a clip moved or
+     * trimmed meanwhile gets them where its sound now plays; one relinked or removed, or another project, gets none (F121).
+     */
     fun addBeatMarkers(clipId: Long) = scope.launch {
         val (c, _, _) = find(clipId) ?: return@launch
-        val uri = uriOf(c.item) ?: return@launch
+        val epoch = projectEpoch
+        val file = uriOf(c.item) ?: return@launch
+        val pick = AudioChannels.played(file, c.layoutItem?.let { uriOf(it) } ?: file, c.audioStream, c.sourceChannels)
+        if (pick == null) { onMessage(Str.t(R.string.beats_not_ready)); return@launch }
         val speed = kotlin.math.abs(c.speed).coerceAtLeast(0.01)
-        // the beat network over the part of the file the clip uses (the level-rise finder if it can't run)
+        // the beat network over the part of the file the clip uses (the level-rise finder if it can't run – it reads
+        // the file's first stream: only for a clip that plays that)
         val a = c.sourceIn; val b = c.sourceIn + c.duration * speed
-        val net = runCatching { BeatNet.detect(context, SpeechAudio.decode(context, uri, a, b, BeatNet.RATE)) }
+        val net = runCatching { BeatNet.detect(context, SpeechAudio.decode(context, pick.uri, a, b, BeatNet.RATE, pick.picks)) }
             .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrNull()
-        val found = net?.beats?.map { it + a } ?: run {
-            val peaks = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Peaks.load(context, uri) }
+        val found = net?.beats?.map { it + a } ?: if (pick.uri == file && pick.picks.isEmpty()) run {
+            val peaks = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Peaks.load(context, file) }
             peaks?.let { Beats.detect(it) }.orEmpty()
-        }
-        val times = found
-            .filter { !c.reverse && c.hold == null && it >= c.sourceIn && it < c.sourceIn + c.duration * speed }
-            .map { c.start + (it - c.sourceIn) / speed }
-        if (times.isEmpty()) { onMessage(Str.t(R.string.beats_none)); return@launch }
+        } else emptyList()
         editLock.withLock {
+            if (!se.gendut.klipp.AnalysisGuard.sameLoad(epoch, projectEpoch)) return@withLock
+            val now = find(clipId)?.first
+            if (!beatsStillFit(c, file, now, now?.let { uriOf(it.item) })) { onMessage(Str.t(R.string.beats_changed)); return@withLock }
+            val times = beatTimes(found, now!!)
+            if (times.isEmpty()) { onMessage(Str.t(R.string.beats_none)); return@withLock }
             group(Str.t(R.string.beats_undo)) {
                 for (t in times.take(MAX_BEAT_MARKERS)) engine.tryExec("markers.add", JSONObject().put("target", "program").put("time", frameTicks(t)))
             }
             refresh()
+            onMessage(Str.t(R.string.beats_added, minOf(times.size, MAX_BEAT_MARKERS)))
         }
-        onMessage(Str.t(R.string.beats_added, minOf(times.size, MAX_BEAT_MARKERS)))
     }
 
     /** Choose which track the source's video (V) or audio (A) goes on for insert/overwrite. */
@@ -4410,6 +4429,31 @@ class ProjectController(
         captionPicker?.invoke() ?: onMessage(Str.t(R.string.projectcontroller_picker_not_ready))
     }
 
+    override fun exportCaptionsSrt(track: Long) {
+        val seq = snapshot.sequence ?: return onMessage(Str.t(R.string.projectcontroller_captions_srt_none))
+        val captions = seq.captions
+        val n = se.gendut.klipp.CaptionSrt.count(captions, track)
+        if (n == 0) return onMessage(Str.t(R.string.projectcontroller_captions_srt_none))
+        val text = se.gendut.klipp.CaptionSrt.of(captions, track)
+        val trackName = seq.captionTracks.firstOrNull { it.id == track }?.let { CaptionStyle.shownName(it.name) }.orEmpty()
+        val base = listOf(currentName.ifBlank { defaultName() }, trackName).filter { it.isNotBlank() }.joinToString(" – ")
+        val name = base.replace(Regex("[\\/:*?\"<>|]"), "_").take(100).ifBlank { "captions" } + ".srt"
+        val saver = captionSaver ?: return onMessage(Str.t(R.string.projectcontroller_picker_not_ready))
+        saver(name) { uri ->
+            if (uri == null) return@saver
+            scope.launch {
+                try {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+                    }
+                    onMessage(Str.p(R.plurals.projectcontroller_captions_srt_saved, n, n))
+                } catch (e: Exception) {
+                    onMessage(Str.t(R.string.projectcontroller_captions_srt_failed, e.message.orEmpty()))
+                }
+            }
+        }
+    }
+
     /** Reads SRT/VTT: copied to the app's cache (the engine reads the file by path). */
     fun importCaptionsFrom(uri: Uri) = scope.launch { editLock.withLock {
         try {
@@ -4744,4 +4788,19 @@ internal fun outEdgeRoom(reverse: Boolean, hold: Boolean, sourceIn: Double, dura
     reverse -> sourceIn
     hold -> null
     else -> mediaLen()?.let { len -> len - (sourceIn + duration * speed) }
+}
+
+/**
+ * Beats found in the sound of clip [was] (from [file]) still belong to clip [now] (F121): the same media item playing the
+ * same file, stream and channels. Its place and trim may have changed – the beats are in source time.
+ */
+internal fun beatsStillFit(was: ClipSnap, file: Uri, now: ClipSnap?, nowFile: Uri?): Boolean =
+    now != null && now.item == was.item && nowFile == file && now.layoutItem == was.layoutItem &&
+        now.audioStream == was.audioStream && now.sourceChannels == was.sourceChannels
+
+/** Beats at source times [found] as timeline times in clip [c] as it is (none in a reversed clip or a freeze frame). */
+internal fun beatTimes(found: List<Double>, c: ClipSnap): List<Double> {
+    if (c.reverse || c.hold != null) return emptyList()
+    val speed = kotlin.math.abs(c.speed).coerceAtLeast(0.01)
+    return found.filter { it >= c.sourceIn && it < c.sourceIn + c.duration * speed }.map { c.start + (it - c.sourceIn) / speed }
 }

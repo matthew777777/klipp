@@ -33,7 +33,7 @@ object AutoReframe {
         val (c, _, _) = controller.find(clipId) ?: return
         // (a freeze frame: one picture – nothing to follow; see AnalysisGuard.reframeBlocked)
         AnalysisGuard.reframeBlocked(c.hold)?.let { why -> refuse(why, notify, clipId); return }
-        val uri = controller.uriOf(c.item) ?: run { fileMissing(clipId); return }
+        val uri = controller.uriOf(c.item) ?: run { fileMissing(clipId, notify); return }
         // (the project load and the clip as they are now: the keyframes land only there – see applyReframe)
         val epoch = controller.projectEpoch
         val file = controller.sourceFileOf(c.item)
@@ -44,6 +44,9 @@ object AutoReframe {
         message = null
         notify?.invoke(Str.t(R.string.reframe_working))
         job = scope.launch {
+            // (this job: a later one replaces it – what it says at its end or late is said only while it is still the job, F108)
+            val self = coroutineContext.job
+            fun ours() = job === self || job == null
             try {
                 val speed = kotlin.math.abs(c.speed).coerceAtLeast(0.01)
                 val lo = c.sourceIn; val hi = c.sourceIn + c.duration * speed
@@ -52,7 +55,7 @@ object AutoReframe {
                 val centers = java.util.concurrent.ConcurrentLinkedQueue<Triple<Double, Float, Float>>()
                 // the window covers the whole picture: the face nearest its middle is the one followed
                 WindowTracker.track(ctx, uri, lo, lo, hi, Window(shape = 2, cx = 0.5f, cy = 0.5f, rx = 0.5f, ry = 0.5f),
-                    { p -> scope.launch { progress = p } }, onSample = { s ->
+                    { p -> scope.launch { if (ours()) progress = p } }, onSample = { s ->
                         val pts = s.pts
                         if (s.q > 0f && pts != null && pts.size >= 10) {
                             var x = 0f; var y = 0f
@@ -72,14 +75,13 @@ object AutoReframe {
                 message = Str.t(R.string.reframe_done, plan.keys.size)
                 notify?.invoke(message!!)
             } catch (e: kotlinx.coroutines.CancellationException) {
-                message = Str.t(if (left === coroutineContext.job) R.string.analysis_left_project else R.string.masktrack_canceled)
+                if (ours()) message = Str.t(if (left === coroutineContext.job) R.string.analysis_left_project else R.string.masktrack_canceled)
                 throw e
             } catch (e: Throwable) {
                 message = Str.t(R.string.reframe_failed, e.message ?: e.javaClass.simpleName)
                 notify?.invoke(message!!)
             } finally {
-                progress = null
-                target = null
+                if (ours()) { progress = null; target = null }
             }
         }
     }
@@ -98,9 +100,10 @@ object AutoReframe {
 
     /**
      * A start on [clipId], whose file isn't there: refused as a freeze frame is ([refuse]) – while another clip's
-     * reframe runs, its card keeps its own result coming, and this clip's doesn't show that result as its own.
+     * reframe runs, its card keeps its own result coming, and this clip's doesn't show that result as its own. Started
+     * from the dock ([notify]: a toast), it is said there too (M10: nothing was said – the card isn't open there).
      */
-    internal fun fileMissing(clipId: Long) = refuse(Str.t(R.string.masktrack_file_missing), null, clipId)
+    internal fun fileMissing(clipId: Long, notify: ((String) -> Unit)? = null) = refuse(Str.t(R.string.masktrack_file_missing), notify, clipId)
 
     /** The reframe stopped by [leave] (its message says why). */
     private var left: kotlinx.coroutines.Job? = null

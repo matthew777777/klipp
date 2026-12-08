@@ -407,11 +407,34 @@ internal class TrackPlan(
     val dsp: (() -> Dsp)?,
     /** Track volume / automation × master at a timeline frame (applied after the track's effects). */
     val postGain: (Long) -> Float,
+    /** The track's level meter (its place among the project's audio tracks, A1 = 0); -1: none. */
+    val meter: Int = -1,
 ) {
     init {
         require(voices.map { it.clipId }.distinct().size == voices.size) { "one voice per logical clip, not per piece" }
         require(voices.all { it.startFrame >= 0 && it.endFrame > it.startFrame }) { "voice range" }
     }
+}
+
+/**
+ * The cancellation check of the mix session rendering on this thread: what a source waits on inside a block (a decoder's
+ * output) asks it ([DecodeGuard]'s default), so a seek or a project switch reaches it there and not only between blocks.
+ */
+internal object MixCancel {
+    private val current = ThreadLocal<(() -> Unit)?>()
+    /** Throws if the session rendering on this thread is cancelled (none: nothing to check). */
+    fun check() { current.get()?.invoke() }
+    fun <T> with(cancel: () -> Unit, block: () -> T): T {
+        val before = current.get()
+        current.set(cancel)
+        try { return block() } finally { current.set(before) }
+    }
+}
+
+/** Where a track's level goes while it plays (the preview: [se.gendut.klipp.engine.Meters]; the export: none). */
+internal fun interface TrackMeter {
+    /** A block's peak (after the track's volume and the master) at timeline time [timeUs]. */
+    fun report(track: Int, timeUs: Long, peak: Float)
 }
 
 /**
@@ -428,6 +451,8 @@ internal class TrackSession(
     private val maxBlockFrames: Int,
     /** The first frame rendered: 0 (the export), or a seek's target. */
     internal val start: Long = 0,
+    /** The level meter fed (F100: the old path's pieces fed the track meters, the continuous mix didn't); null: none. */
+    private val meter: TrackMeter? = null,
 ) : AutoCloseable {
     init {
         // (everything that can be checked before the chain exists is: a failure after it is made must close it)
@@ -444,6 +469,9 @@ internal class TrackSession(
     private var primed = false
     private var closed = false
     private var failed = false
+    // the meter's 10 ms blocks on the timeline's frame grid (a block is reported when its last frame is rendered)
+    private val meterBlock = (format.sampleRate / 100).coerceAtLeast(1)
+    private var meterPeak = 0f
 
     /** (tests: how many voices were open at once, at most) */
     var mostOpen = 0
@@ -489,10 +517,19 @@ internal class TrackSession(
             input(position + latency, frames)
             dsp?.process(mix, frames)
             val ch = format.channels
+            val m = meter?.takeIf { plan.meter >= 0 }
             for (f in 0 until frames) {
                 val g = plan.postGain(position + f)
                 check(g.isFinite()) { "track gain" }
                 for (c in 0 until ch) dest[f * ch + c] = mix[f * ch + c] * g
+                if (m != null) {
+                    for (c in 0 until ch) { val a = kotlin.math.abs(dest[f * ch + c]); if (a > meterPeak) meterPeak = a }
+                    val at = position + f
+                    if ((at + 1) % meterBlock == 0L) {
+                        m.report(plan.meter, (at + 1 - meterBlock) * 1_000_000L / format.sampleRate, meterPeak)
+                        meterPeak = 0f
+                    }
+                }
             }
             position += frames
         } catch (e: Throwable) {
@@ -601,6 +638,8 @@ internal class MixSession private constructor(
         fun open(
             plan: MixPlan, at: Long = 0, live: LiveBus? = null,
             checkCancelled: () -> Unit = {}, maxBlockFrames: Int = 1024,
+            /** The tracks' level meters (the preview); null: none (the export). */
+            meter: TrackMeter? = null,
         ): MixSession {
             require(at in 0..plan.totalFrames) { "outside the timeline" }
             require(maxBlockFrames > 0)
@@ -612,7 +651,7 @@ internal class MixSession private constructor(
             try {
                 // (taken before the chains exist: the overrides are kept and given to each chain as it opens)
                 queue?.drain(state)
-                for (t in plan.tracks) opened += TrackSession(plan.format, t, state, checkCancelled, maxBlockFrames, at)
+                for (t in plan.tracks) opened += TrackSession(plan.format, t, state, checkCancelled, maxBlockFrames, at, meter)
                 val tmp = MixBuffers.of(maxBlockFrames, plan.format.channels)
                 return MixSession(plan, live, queue, checkCancelled, maxBlockFrames, state, opened, at, tmp)
             } catch (e: Throwable) {
@@ -624,7 +663,9 @@ internal class MixSession private constructor(
     }
 
     /** The next [frames] frames (from [timelineFrame], which must be [frame]) into [dest]. */
-    fun render(timelineFrame: Long, frames: Int, dest: FloatArray) {
+    fun render(timelineFrame: Long, frames: Int, dest: FloatArray) = MixCancel.with(checkCancelled) { renderBlock(timelineFrame, frames, dest) }
+
+    private fun renderBlock(timelineFrame: Long, frames: Int, dest: FloatArray) {
         check(!closed && !failed) { "mix session closed or failed" }
         require(timelineFrame == position) { "not in order: a seek is a new session" }
         require(frames in 1..maxBlockFrames)
@@ -662,7 +703,7 @@ internal class MixSession private constructor(
 
 /**
  * The continuous audio path (F68, decision 6), on in the export and the preview of every project it can play; a project
- * it can't (design 2.5: a rendered effect as a track insert, …) is played and exported the old way, the reason said. Off:
+ * it can't (a clip whose file holds another part of its track's effects, …) is played and exported the old way, the reason said. Off:
  * the old path everywhere – the test bridge switches each for comparisons (test builds).
  */
 object ContinuousAudio {

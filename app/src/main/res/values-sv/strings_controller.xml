@@ -150,6 +150,12 @@
         <item quantity="other">%1$d undertexter inlästa</item>
     </plurals>
     <string name="projectcontroller_captions_read_failed">Kunde inte läsa undertexterna: %1$s</string>
+    <string name="projectcontroller_captions_srt_none">Det finns inga undertexter på det här spåret att spara</string>
+    <string name="projectcontroller_captions_srt_failed">Kunde inte spara SRT-filen: %1$s</string>
+    <plurals name="projectcontroller_captions_srt_saved">
+        <item quantity="one">%1$d undertext sparad som SRT</item>
+        <item quantity="other">%1$d undertexter sparade som SRT</item>
+    </plurals>
 
     <!-- ProjectController: undo steps -->
     <string name="projectcontroller_undo_import">Importera</string>
@@ -240,6 +246,8 @@
     <string name="beats_none">Ingen jämn beat hittades i klippet</string>
     <string name="beats_btn">Beats</string>
     <string name="beats_undo">Beat-markörer</string>
+    <string name="beats_not_ready">Klippets ljud förbereds fortfarande – försök igen om en stund</string>
+    <string name="beats_changed">Klippet ändrades medan takten söktes – inga markörer lades till, försök igen</string>
     <string name="tts_hint">Skriv vad rösten ska säga</string>
     <string name="tts_add">Lägg till vid spelhuvudet</string>
     <string name="tts_busy">Skapar …</string>

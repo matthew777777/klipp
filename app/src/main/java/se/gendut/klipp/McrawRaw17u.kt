@@ -95,8 +95,11 @@ fun McrawRawSection17u(gs: GradeState, clips: List<ColorClip>, current: ColorCli
             val ids = clips.filter { it.uri == old }.map { it.id }.ifEmpty { listOf(current.id) }
             val newEi = ei; val newOut = out
             msg = null
-            McrawStore.redevelop(ctx, old, i, newEi, newOut, liveWb?.let { it.input to it.wbGains() }) { uri, summary ->
+            // (the project's grades as they are now: the develop lands only in them - Klipp alpha.14's rule)
+            val session = gs.session
+            McrawStore.redevelop(ctx, old, i, newEi, newOut, liveWb?.let { it.input to it.wbGains() }, stillHere = { gs.session == session }) { uri, summary, here ->
                 if (uri == null) { msg = "Not developed: ${summary.lineSequence().firstOrNull() ?: ""}"; return@redevelop }
+                if (!here) return@redevelop
                 ids.forEach { pendingEi.remove(it) }
                 msg = "Developed at ${McrawFolder.eiLabel(newEi)} into ${OpenDrt.Input.of(newOut).label}"
                 // the clip's input follows the develop: its curve, and the EI it was shot at (the rating stays)

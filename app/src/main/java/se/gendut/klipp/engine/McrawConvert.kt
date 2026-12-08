@@ -202,6 +202,8 @@ object McrawConvert {
             val soundFormat = java.util.concurrent.CompletableFuture<MediaFormat?>()
             var sound: Sound? = null
             var soundMs = 0L
+            // (the sound is in the file only when its track was added and its samples written – the summary says so)
+            var soundMuxed = false
             val soundThread = Thread {
                 runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND) }
                 val ts = System.nanoTime()
@@ -251,6 +253,11 @@ object McrawConvert {
 
             var encoded = 0
             var failed = 0
+            // (what is open until the normal end lets it go: a failure on the way – a stalled read, the encoder stopping,
+            // the GPU – released none of them, F119)
+            var openCodec: MediaCodec? = null
+            var openSurface: android.view.Surface? = null
+            var openMuxer: MediaMuxer? = null
             try {
                 val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_HEVC, ow, oh).apply {
                     setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
@@ -268,10 +275,13 @@ object McrawConvert {
                     setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
                 }
                 val codec = MediaCodec.createByCodecName(codecName)
+                openCodec = codec
                 codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
                 val inputSurface = codec.createInputSurface()
+                openSurface = inputSurface
                 codec.start()
                 val muxer = MediaMuxer(outPfd.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                openMuxer = muxer
                 if (rotation != 0) muxer.setOrientationHint(rotation)
                 var track = -1
                 var audioTrack = -1
@@ -298,7 +308,13 @@ object McrawConvert {
                             }
                             i == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                                 track = muxer.addTrack(codec.outputFormat)
-                                audioTrack = runCatching { soundFormat.get(10, java.util.concurrent.TimeUnit.SECONDS) }.getOrNull()?.let { muxer.addTrack(it) } ?: -1
+                                // the sound's format: it comes once the file's sound is decoded (a long DNG sequence's
+                                // FLAC takes a while – F118: after 10 s the video went on without it, silently). Waited
+                                // for until the sound thread ends (it completes it, with null when there is none), at most
+                                // SOUND_WAIT_S
+                                audioTrack = runCatching { soundFormat.get(SOUND_WAIT_S, java.util.concurrent.TimeUnit.SECONDS) }
+                                    .onFailure { line("sound: no format after $SOUND_WAIT_S s – the video without it") }
+                                    .getOrNull()?.let { muxer.addTrack(it) } ?: -1
                                 muxer.start()
                             }
                             i >= 0 -> {
@@ -345,16 +361,20 @@ object McrawConvert {
                 codec.signalEndOfInputStream()
                 drain(true)
                 line("end of stream: ${ms(System.nanoTime() - tEnd)} ms")
-                codec.stop(); codec.release()
+                codec.stop(); codec.release(); openCodec = null
                 val tJoin = System.nanoTime()
                 soundThread.join()
                 line("sound: encoded in $soundMs ms beside the frames (waited ${ms(System.nanoTime() - tJoin)} ms at the end)")
                 val snd = sound
                 if (snd != null) line("sound: ${snd.samples.size} AAC frames, starts at ${"%.3f".format(snd.offsetUs / 1e6)} s")
-                if (snd != null && audioTrack >= 0 && track >= 0) for ((data, bi) in snd.samples) muxer.writeSampleData(audioTrack, ByteBuffer.wrap(data), bi)
+                if (snd != null && audioTrack >= 0 && track >= 0) { for ((data, bi) in snd.samples) muxer.writeSampleData(audioTrack, ByteBuffer.wrap(data), bi); soundMuxed = snd.samples.isNotEmpty() }
+                else if (snd != null) line("sound: encoded but not in the file (no track for it)")
                 if (track >= 0) muxer.stop()
-                muxer.release()
+                muxer.release(); openMuxer = null
             } finally {
+                openCodec?.let { c -> runCatching { c.stop() }; runCatching { c.release() } }
+                runCatching { openSurface?.release() }
+                openMuxer?.let { m -> runCatching { m.release() } }
                 stop.set(true)
                 readers.forEach { it.interrupt() }; readers.forEach { it.join(2000) }
                 soundThread.join(30_000) // it reads the file's handle, closed after this
@@ -365,12 +385,17 @@ object McrawConvert {
             line("per frame (ms): decode ${"%.1f".format(tDecode.get() / per)} (each, on $READERS threads) · wait ${"%.1f".format(tWait / per)} · " +
                 "upload+draw ${"%.1f".format(tDraw / per)} (upload ${"%.1f".format(uploadNs / per)}) · swap ${"%.1f".format(tSwap / per)} · drain ${"%.1f".format(tDrain / per)}")
             line("total with the steps before: ${"%.1f".format((System.nanoTime() - tCall) / 1e9)} s")
+            // frames that couldn't be read are left out (the frame before holds there – the clip's length stays): a few
+            // are said; many, or all, are no develop (F115: any number went in as a good develop). Checked once the
+            // encoder and the muxer are closed – the part file goes with the failure
+            if (failed > 0 && (encoded == 0 || failed * 10 > n)) error("$failed of $n frames couldn't be read")
             if (part != null) { if (!part.renameTo(outFile!!)) error("could not write ${outFile.name}") }
             else ctx.contentResolver.update(outUri!!, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null)
             progress(1f)
             line("encoded $encoded frames (failed $failed) in ${"%.1f".format(secs)} s → ${"%.1f".format(encoded / secs)} fps (${"%.2f".format(encoded / secs / fps)}× real time)")
-            val summary = "Converted $encoded frames in ${"%.1f".format(secs)} s (${"%.1f".format(encoded / secs)} fps, ${"%.2f".format(encoded / secs / fps)}× real time)\n" +
-                (outFile?.name ?: "Movies/Klipp Lab/${base}_SLog3${if (draft) "_draft" else ""}.mp4") + " – " + "${ow}×$oh 10-bit HEVC${if (sound != null) " with sound" else ", no sound"}. In Klipp: input ${outIn.label}, developed at EI $ei."
+            val summary = "Converted $encoded frames in ${"%.1f".format(secs)} s (${"%.1f".format(encoded / secs)} fps, ${"%.2f".format(encoded / secs / fps)}× real time)" +
+                (if (failed > 0) " – $failed unreadable frame${if (failed == 1) "" else "s"} left out (the frame before holds)" else "") + "\n" +
+                (outFile?.name ?: "Movies/Klipp Lab/${base}_SLog3${if (draft) "_draft" else ""}.mp4") + " – " + "${ow}×$oh 10-bit HEVC${if (soundMuxed) " with sound" else ", no sound"}. In Klipp: input ${outIn.label}, developed at EI $ei."
             appendLog(ctx, summary, log)
             return Result(outUri, summary, log.toString(), wbCam)
         } catch (e: Throwable) {
@@ -403,6 +428,9 @@ object McrawConvert {
         val stamp = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.ROOT).format(java.util.Date())
         f.appendText("=== $stamp\n$summary\n$log\n")
     }
+
+    /** How long the video waits at its first frame for the sound's format (the sound thread ends sooner when there is none). */
+    private const val SOUND_WAIT_S = 180L
 
     private class Sound(val format: MediaFormat, val samples: List<Pair<ByteArray, MediaCodec.BufferInfo>>, val offsetUs: Long)
 
@@ -473,21 +501,34 @@ object McrawConvert {
         }
         for (ci in infos) {
             val vc = ci.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_HEVC).videoCapabilities ?: continue
-            var tw = w
-            while (tw >= 1280) {
-                // Klipp Lab: the exact size first, even sides (Klipp 0.22, Flabbjaxaren, e34a6ca) – rounded down to 16
-                // lines, a half-size 3840×2160 develop was 1920×1072 and a project made from it 3840×2144
-                val tw2 = tw / 2 * 2
-                val th2 = ((tw.toLong() * h / w).toInt()) / 2 * 2
-                if (vc.isSizeSupported(tw2, th2)) return Triple(tw2, th2, ci.name)
-                val th = ((tw.toLong() * h / w) / 16 * 16).toInt()
-                val tw16 = tw / 16 * 16
-                if (vc.isSizeSupported(tw16, th) && (vc.areSizeAndRateSupported(tw16, th, fps) || vc.isSizeSupported(tw16, th))) return Triple(tw16, th, ci.name)
-                tw -= 256
+            for ((tw, th, exact) in sizeCandidates(w, h)) {
+                if (!vc.isSizeSupported(tw, th)) continue
+                if (exact || vc.areSizeAndRateSupported(tw, th, fps) || vc.isSizeSupported(tw, th)) return Triple(tw, th, ci.name)
             }
         }
         return null
     }
+
+    /**
+     * The sizes tried for a [w]×[h] develop, largest first: the exact size (even sides – rounded down to 16 lines a
+     * half-size 3840×2160 develop was 1920×1072, and a project made from it 3840×2144), then on 16-pixel sides, then
+     * 256 pixels narrower each time, down to [MIN_WIDTH]. (F116: it stopped below 1280 – a half-size develop of a 1920
+     * source, 960 wide, or a narrower source got no size, so no develop.)
+     */
+    internal fun sizeCandidates(w: Int, h: Int): List<Triple<Int, Int, Boolean>> {
+        if (w <= 0 || h <= 0) return emptyList()
+        val out = ArrayList<Triple<Int, Int, Boolean>>()
+        var tw = w
+        while (tw >= minOf(MIN_WIDTH, w)) {
+            out += Triple(tw / 2 * 2, ((tw.toLong() * h / w).toInt()) / 2 * 2, true)
+            out += Triple(tw / 16 * 16, ((tw.toLong() * h / w) / 16 * 16).toInt(), false)
+            tw -= 256
+        }
+        return out.filter { it.first > 0 && it.second > 0 }.distinct()
+    }
+
+    /** The narrowest develop tried (an encoder takes smaller sizes, but no one films RAW below it). */
+    private const val MIN_WIDTH = 320
 
     // ---- colour ----
 

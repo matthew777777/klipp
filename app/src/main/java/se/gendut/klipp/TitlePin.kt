@@ -60,6 +60,9 @@ object PinTrackService {
 
     fun start(ctx: Context, gs: GradeState, title: Clip, c: ColorClip, playhead: Float) {
         val uri = c.uri ?: run { message = Str.t(R.string.colortools_clip_file_missing); return }
+        // (a freeze frame under the title: one picture all along – srcAt gives the hold at both ends, and the "track"
+        // was one frame long, said as tracked; F112. Its corners stay where they are put)
+        if (c.hold != null) { message = Str.t(R.string.titlepin_freeze_frame); return }
         val pin = gs.pins[title.id] ?: return
         cancel()
         val at = playhead.coerceIn(maxOf(title.start, c.start), minOf(title.end, c.end) - 0.001f)
@@ -81,10 +84,13 @@ object PinTrackService {
         // (the project's titles and grades: the pin lands only there – see GradeState.publishPin)
         val session = gs.session
         job = scope.launch {
+            // (this job: a later one replaces it – what it says at its end or late is said only while it is still the job, F108)
+            val self = coroutineContext.job
+            fun ours() = job === self || job == null
             try {
                 val t0 = System.nanoTime()
                 val tracked = wins.mapIndexed { i, w ->
-                    val tr = WindowTracker.track(ctx, uri, ref, lo, hi, w, { p -> scope.launch { progress = (i + p) / 4f } }, face = false)
+                    val tr = WindowTracker.track(ctx, uri, ref, lo, hi, w, { p -> scope.launch { if (ours()) progress = (i + p) / 4f } }, face = false)
                     w.copy(track = tr)
                 }
                 val weak = tracked.sumOf { it.track?.weak ?: 0 }
@@ -96,13 +102,12 @@ object PinTrackService {
                 val secs = (System.nanoTime() - t0) / 1e9
                 message = Str.t(R.string.titlepin_tracked, hi - lo, secs) + (if (weak > 0) " · " + Str.p(R.plurals.colortools_uncertain_frames, weak, weak) else "")
             } catch (e: kotlinx.coroutines.CancellationException) {
-                message = Str.t(if (left === coroutineContext.job) R.string.analysis_left_project else R.string.colortools_tracking_cancelled)
+                if (ours()) message = Str.t(if (left === coroutineContext.job) R.string.analysis_left_project else R.string.colortools_tracking_cancelled)
                 throw e
             } catch (e: Throwable) {
                 message = Str.t(R.string.colortools_tracking_failed, e.message ?: e.javaClass.simpleName)
             } finally {
-                progress = null
-                target = null
+                if (ours()) { progress = null; target = null }
             }
         }
     }
@@ -221,10 +226,14 @@ fun PinOverlay(state: EditorState, gs: GradeState, modifier: Modifier = Modifier
                 haptics.tick()
                 val grab = Offset(q0[2 * i] * w - down.position.x, q0[2 * i + 1] * h - down.position.y)
                 var q = q0.copyOf()
+                // (a corner is only moved once the finger has: a tap on it saved a new pin without its tracking – F109)
+                var moved = false
                 while (true) {
                     val ev = awaitPointerEvent()
                     val c = ev.changes.firstOrNull { it.id == down.id } ?: break
                     if (!c.pressed) break
+                    if (!moved && (c.position - down.position).getDistance() <= viewConfiguration.touchSlop) { c.consume(); continue }
+                    moved = true
                     q = q.copyOf().also { it[2 * i] = ((c.position.x + grab.x) / w).coerceIn(-0.5f, 1.5f); it[2 * i + 1] = ((c.position.y + grab.y) / h).coerceIn(-0.5f, 1.5f) }
                     gs.livePin(id, CornerPin(q))
                     dragAt = Offset(q[2 * i] * w, q[2 * i + 1] * h)
@@ -233,6 +242,7 @@ fun PinOverlay(state: EditorState, gs: GradeState, modifier: Modifier = Modifier
                 }
                 dragAt = Offset.Unspecified
                 dragIdx = -1
+                if (!moved) return@awaitEachGesture
                 haptics.confirm()
                 gs.commitPin(id, CornerPin(q), start)
             }

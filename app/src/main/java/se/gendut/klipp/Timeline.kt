@@ -912,10 +912,12 @@ fun Timeline(state: EditorState, tool: Tool, modifier: Modifier = Modifier) {
                             while (true) {
                                 val ev = capPending?.also { capPending = null } ?: awaitPointerEvent()
                                 val p = ev.changes.filter { it.pressed }
-                                if (p.isEmpty()) break
-                                if (p.size >= 2 || ev.changes.any { it.isConsumed }) {
+                                // (the system took the gesture – ACTION_CANCEL, GestureCancel.kt: undone as two fingers are)
+                                val sysCancel = p.isEmpty() && ev.isSystemCancel()
+                                if (p.isEmpty() && !sysCancel) break
+                                if (sysCancel || p.size >= 2 || ev.changes.any { it.isConsumed }) {
                                     capDrag = null; snapLine = null
-                                    while (awaitPointerEvent().changes.any { it.pressed }) { }
+                                    if (!sysCancel) while (awaitPointerEvent().changes.any { it.pressed }) { }
                                     return@awaitEachGesture
                                 }
                                 val ch = p[0]
@@ -1051,10 +1053,12 @@ fun Timeline(state: EditorState, tool: Tool, modifier: Modifier = Modifier) {
                             try { while (true) {
                                 val ev = awaitPointerEvent()
                                 val p = ev.changes.filter { it.pressed }
-                                if (p.isEmpty()) break
-                                if (p.size >= 2 || ev.changes.any { it.isConsumed }) {
+                                // (the system took the gesture – ACTION_CANCEL, GestureCancel.kt: undone as two fingers are)
+                                val sysCancel = p.isEmpty() && ev.isSystemCancel()
+                                if (p.isEmpty() && !sysCancel) break
+                                if (sysCancel || p.size >= 2 || ev.changes.any { it.isConsumed }) {
                                     volEdit = null; volTip = null; state.liveLevelDelta = null; state.liveLevelClip = null
-                                    while (awaitPointerEvent().changes.any { it.pressed }) { }
+                                    if (!sysCancel) while (awaitPointerEvent().changes.any { it.pressed }) { }
                                     return@awaitEachGesture
                                 }
                                 val ch = p[0]
@@ -1131,10 +1135,12 @@ fun Timeline(state: EditorState, tool: Tool, modifier: Modifier = Modifier) {
                             while (true) {
                                 val ev = awaitPointerEvent()
                                 val p = ev.changes.filter { it.pressed }
-                                if (p.isEmpty()) break
-                                if (p.size >= 2 || ev.changes.any { it.isConsumed }) {
+                                // (the system took the gesture – ACTION_CANCEL, GestureCancel.kt: undone as two fingers are)
+                                val sysCancel = p.isEmpty() && ev.isSystemCancel()
+                                if (p.isEmpty() && !sysCancel) break
+                                if (sysCancel || p.size >= 2 || ev.changes.any { it.isConsumed }) {
                                     magPreview(null, emptySet()); snapLine = null; magDragging = false
-                                    while (awaitPointerEvent().changes.any { it.pressed }) { }
+                                    if (!sysCancel) while (awaitPointerEvent().changes.any { it.pressed }) { }
                                     return@awaitEachGesture
                                 }
                                 val ch = p[0]
@@ -1317,8 +1323,10 @@ fun Timeline(state: EditorState, tool: Tool, modifier: Modifier = Modifier) {
                             val capTop = rulerBasePx
                             val capBottom = rulerPx
                             var aborted = false
-                            // Klipp Lab: with the finger near the lane's left or right edge the timeline scrolls on its
-                            // own (faster the closer it is), so the box can reach clips off screen; checked every frame,
+                            // (the system took the gesture: no finger is left to wait for)
+                            var sysCancelled = false
+                            // Klipp Lab: with the finger near the lane's left or right edge the timeline scrolls on its own
+                            // (faster the closer it is), so the box can reach clips off screen; checked every frame,
                             // also while the finger rests there
                             val edgeZone = 44.dp.toPx()
                             val edgeStep = 22.dp.toPx()
@@ -1327,7 +1335,7 @@ fun Timeline(state: EditorState, tool: Tool, modifier: Modifier = Modifier) {
                                 val ev = withTimeoutOrNull(16L) { awaitPointerEvent() }
                                 if (ev != null) {
                                     val p = ev.changes.filter { it.pressed }
-                                    if (p.isEmpty()) break
+                                    if (p.isEmpty()) { if (ev.isSystemCancel()) { aborted = true; sysCancelled = true }; break }
                                     if (p.size >= 2 || ev.changes.any { it.isConsumed }) { aborted = true; break }
                                     val ch = p[0]
                                     ch.consume()
@@ -1374,7 +1382,7 @@ fun Timeline(state: EditorState, tool: Tool, modifier: Modifier = Modifier) {
                             lassoPts = null
                             lassoLive = emptySet()
                             if (aborted) {
-                                while (awaitPointerEvent().changes.any { it.pressed }) { }
+                                if (!sysCancelled) while (awaitPointerEvent().changes.any { it.pressed }) { }
                                 return@awaitEachGesture
                             }
                             if (drawn) {

@@ -336,12 +336,14 @@ fun ProgramMonitor(
             // long-press "Program" = diagnostics (which path playback takes, the layers, timings). Not on the color page:
             // its own labels lie in that corner (which side is the still when comparing, the scopes)
             var diag by remember { mutableStateOf(false) }
-            // (F68: the continuous mix's state beside it – the reason and the error in the diagnostics)
-            val mixLabel = mixStatusLabel()
-            if (gs?.active != true) Column(Modifier.align(Alignment.TopStart).padding(10.dp)) {
+            // the chip shows only while proxies are being made (their progress) – "Program" alone, and the continuous
+            // mix's state beside it, were in the way on the picture (the user); the mix's reason and error stay in the
+            // diagnostics, which the chip opens while it shows
+            val proxies = se.gendut.klipp.engine.Proxies.progress.values
+            if (gs?.active != true && (proxies.isNotEmpty() || diag)) Column(Modifier.align(Alignment.TopStart).padding(10.dp)) {
                 Text(
-                    stringResource(R.string.realmode_program) + (mixLabel?.let { " · $it" } ?: "") +
-                        se.gendut.klipp.engine.Proxies.progress.values.let { v -> if (v.isEmpty()) "" else " · " + stringResource(R.string.realmode_proxy_status, v.firstOrNull { it >= 0 }?.let { "$it %" } ?: stringResource(R.string.realmode_proxy_queued)) + (if (v.size > 1) " (${v.size})" else "") },
+                    stringResource(R.string.realmode_program) +
+                        proxies.let { v -> if (v.isEmpty()) "" else " · " + stringResource(R.string.realmode_proxy_status, v.firstOrNull { it >= 0 }?.let { "$it %" } ?: stringResource(R.string.realmode_proxy_queued)) + (if (v.size > 1) " (${v.size})" else "") },
                     color = K.OnSurface, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(Color(0x99000000))
                         .pointerInput(Unit) { detectTapGestures(onLongPress = { diag = !diag }, onTap = { if (diag) diag = false }) }

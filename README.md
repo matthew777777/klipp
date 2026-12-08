@@ -41,7 +41,7 @@ Its focus: **log video, RAW video and HDR** from phone cameras, graded and expor
 - 🖐️ **Drag to reframe** a filling clip on the monitor: it stops at the frame's edge for good, so no black shows (Klipp's lets go when pushed on)
 - ⏱️ **Standard frame rates** for phone clips (58.6 → 60)
 - 📤 **Export screen** with progress, time left and speed · clip count on the edit page
-- 📥 **Import:** Pictures, delete files from the phone, a picture on ProRes and CineForm cards, tags on the cards (the log curve the file names or Xiaomi's LOG, HLG / PQ, DOLBY VISION, 10-BIT, the codec) and a Log chip
+- 📥 **Import:** Pictures, delete files from the phone, a picture on ProRes and CineForm cards, tags on the cards (the log curve the file names or Xiaomi's LOG, HLG / PQ, DOLBY VISION, 10-BIT, the codec) and a Log chip · ℹ️ **Clip details** (ⓘ): the last picked video's specs, with a Dolby Vision clip's brightness in nits from its own metadata
 - 🎛️ **Insta360 I-Log** as an input (X6 and Luna): suggested for a clip from the X6 that says it's I-Log; a clip exported from Insta360's app is picked by hand. Klipp Lab doesn't edit 360 video: reframe it to a flat video in Insta360's app first
 - 🎛️ **GoPro GP-Log2** (suggested for a clip straight from the camera) and **Xiaomi Mi-Log** as inputs · **Settings → Pipeline → Xiaomi LOG clips**: S-Log3 (George Kiarie's mod, default) or Mi-Log (stock camera)
 - 🎛️ **Apple Log 2** as an input (Apple's own tag) · **MotionCam log exports** found by their file name: V-Log, LogC3, DaVinci Intermediate, ACEScct, S-Log3, Apple Log 2 - export each curve with its own gamut
@@ -126,7 +126,8 @@ Kiarie's RawViewer. Cinematic RAW Studio .CRAW import by matthew777777, with his
 MotionCam develop from Klipp 0.22 by Flabbjaxaren (exact develop size, the encoder's end, placeholders developed again). MotionCam
 RAW read with [motioncam-decoder](https://github.com/mirsadm/motioncam-decoder) (Apache-2.0, with the MIT-licensed JSON
 for Modern C++ by Niels Lohmann and SIMDe). Dolby Vision approach from Dolby's
-[dolby-vision-editor](https://github.com/DolbyLaboratories/dolby-vision-editor) sample (BSD-3-Clause-Clear). HLG with
+[dolby-vision-editor](https://github.com/DolbyLaboratories/dolby-vision-editor) sample (BSD-3-Clause-Clear). Dolby Vision metadata (RPU) read as
+[dovi_tool](https://github.com/quietvoid/dovi_tool) by quietvoid reads it (MIT). HLG with
 deleted clips: the same fix as Klipp's 2797f03 by Flabbjaxaren.
 
 Rawr .rraw frames decoded with the LJ92 decoder from [TinyDNG](https://github.com/syoyo/tinydng) by Syoyo Fujita and

@@ -356,6 +356,12 @@ private fun KlippAppContent(
     // (the test build's bridge sets the timeline look's LUT as the Look panel does)
     if (BuildConfig.TEST_HOOKS) LaunchedEffect(grade) { McpBridge.timelineLook = grade }
     LaunchedEffect(controller) { controller?.captionPicker = { captionPicker.launch(arrayOf("application/x-subrip", "text/vtt", "text/*", "application/octet-stream", "*/*")) } }
+    // (a caption track saved as .srt: the place the user picks, handed to the one who asked)
+    val srtDone = remember { arrayOfNulls<(android.net.Uri?) -> Unit>(1) }
+    val srtSaver = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/x-subrip")) { uri ->
+        srtDone[0]?.invoke(uri); srtDone[0] = null
+    }
+    LaunchedEffect(controller) { controller?.captionSaver = { name, done -> srtDone[0] = done; srtSaver.launch(name) } }
     // nothing selected: properties close; a clip is selected: the caption is deselected (one selection at a time)
     LaunchedEffect(state.selected) { if (state.selected == null) state.inspecting = false else state.selectedCaption = null }
     LaunchedEffect(state.selectedCaption) { if (state.selectedCaption == null) state.editingCaption = false }
@@ -1164,6 +1170,10 @@ private fun KlippAppContent(
                 onTier = { monitorTier = it }, onDoubleTap = { state.playing = false; fullscreen = true },
                 within = if (grading) ({ currentColorClip(clipsNow.value, state)?.let { it.start..(it.end - 1f / FPS).coerceAtLeast(it.start) } }) else null,
                 pictureZoom = controller != null && playback != null && !grading && pictureZoomable(state, gs) && hasPicture(controller),
+                // hold to compare: the clip being graded without its grade while a finger is held on the picture
+                onHold = if (grading) ({ on ->
+                    if (on) currentColorClip(clipsNow.value, state)?.let { gs.holdOriginal(it.id) } else gs.releaseOriginal()
+                }) else null,
             )
             // the picture a little in from the screen's edges, with square corners (rounded ones looked like a crop)
             Box(mod.padding(start = 8.dp, end = 8.dp, top = 4.dp).clipToBounds().background(Color.Black).then(pictureTouch).testTag("monitorArea"), contentAlignment = Alignment.Center) {
@@ -1382,6 +1392,12 @@ private fun KlippAppContent(
             Modifier.align(Alignment.BottomEnd).fillMaxWidth(1f - split).windowInsetsPadding(WindowInsets.navigationBars)
                 .padding(start = 8.dp, bottom = 12.dp),
         ) { SelectionChip(state, { page.value }) }
+
+        // the color page's scope, floating over the whole screen (move it, size it by its corner; advanced mode)
+        if (!fullscreen && gs.active && controller != null && playback != null && !state.simple && gs.scopeKind > 0) {
+            val sc = colorClips().let { currentColorClip(it, state) }
+            if (sc != null) FloatingScope(gs.pictureBounds, ScopePlace.aspectOf(gs.scopeKind)) { m -> Scopes(sc, state, gs, gs.scopeKind, lookOf(grade), m) }
+        }
 
         // Finger indicator for multi-finger gestures
         AnimatedVisibility(

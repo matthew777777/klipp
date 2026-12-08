@@ -87,6 +87,8 @@ import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -143,7 +145,10 @@ class GradeState {
 
     fun of(id: Long): ClipGrade = grades[id] ?: ClipGrade()
     /** What should show for a clip right now (live during a drag). */
-    fun shown(id: Long): ClipGrade? = live?.takeIf { it.first == id }?.second ?: grades[id]
+    /** The grade the panels show and edit from: a live drag's, else the saved one (not the held original – [holding]). */
+    fun shown(id: Long): ClipGrade? = live?.takeIf { it.first == id && holding != id }?.second ?: grades[id]
+    /** The grade the picture shows: a live one (a drag, or the held original) else the saved one. */
+    fun pictureGrade(id: Long): ClipGrade? = live?.takeIf { it.first == id }?.second ?: grades[id]
 
     /**
      * The undo history (the app's shared one, [EditorState.recordSide]): every committed change becomes a step that
@@ -184,6 +189,24 @@ class GradeState {
 
     fun setLive(id: Long, g: ClipGrade) { live = id to g; liveToken++ }
 
+    /** Hold to compare: the clip whose picture is shown without its grade while a finger is held on it (null: none). */
+    var holding by mutableStateOf<Long?>(null)
+        private set
+
+    /** A finger held on the picture: [clip] shown without its grade (its own nodes only – live, nothing saved). */
+    fun holdOriginal(clip: Long) {
+        holding = clip
+        setLive(clip, of(clip).copy(nodes = listOf(GradeNode(1))))
+    }
+
+    /** The finger let go: the grade is back at once. */
+    fun releaseOriginal() {
+        if (holding == null) return
+        holding = null
+        live = null
+        liveToken++
+    }
+
     /**
      * The color page is the one shown. It stays composed even beside the others (for swiping between pages), so its
      * tools in the program image – window, dropper, compare, key – apply only while this is true.
@@ -213,6 +236,8 @@ class GradeState {
     var compareImage by mutableStateOf<ImageBitmap?>(null)
     /** The scope over the picture: 0 off, 1 waveform, 2 parade, 3 vectorscope. */
     var scopeKind by mutableStateOf(0)
+    /** The picture's place on the screen while the color page shows it: where the floating scope starts (FloatingScope). */
+    var pictureBounds by mutableStateOf<androidx.compose.ui.geometry.Rect?>(null)
     /** The clips the copied grade has been pasted to (the wheels' button offers pasting once per clip). */
     val pasted = androidx.compose.runtime.mutableStateListOf<Long>()
 
@@ -1227,12 +1252,13 @@ fun ColorViewerTools(
     var boxW by remember { mutableStateOf(0) }
     var pillsW by remember { mutableStateOf(0) }
     val density = LocalDensity.current
-    Box(modifier.fillMaxSize().onSizeChanged { boxW = it.width }) {
-        if (gs.scopeKind > 0 && clip != null && !simple) {
-            val room = with(density) { boxW - (if (gs.pick == null) pillsW else 0) - 24.dp.toPx() }
-            val wide = if (boxW <= 0) Modifier.fillMaxWidth(0.48f) else Modifier.width(with(density) { minOf(0.48f * boxW, room).coerceAtLeast(0.3f * boxW).toDp() })
-            Scopes(clip, state, gs, gs.scopeKind, look, Modifier.align(Alignment.TopStart).padding(8.dp).then(wide).fillMaxHeight(0.62f))
-        }
+    // (the scope itself floats over the whole screen – FloatingScope in App: it can be moved and sized anywhere)
+    Box(modifier.fillMaxSize().onSizeChanged { boxW = it.width }
+        .onGloballyPositioned { gs.pictureBounds = it.boundsInRoot() }) {
+        // hold to compare: says what is shown while the finger is held
+        if (gs.holding != null) Text(stringResource(R.string.colortools_original), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xAA000000))
+                .padding(horizontal = 10.dp, vertical = 4.dp).testTag("holdOriginal"))
         // (the dropper has the whole picture while it picks)
         if (gs.pick == null) {
             Row(Modifier.align(Alignment.TopEnd).padding(end = 8.dp).onSizeChanged { pillsW = it.width }, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1947,7 +1973,7 @@ private fun CustomCurves(n: GradeNode, onLive: (GradeNode) -> Unit, onCommit: (G
  * grade, PixelCopy) four times per second – falls back to stills if that fails.
  */
 @Composable
-private fun Scopes(c: ColorClip, state: EditorState, gs: GradeState, kind: Int, look: se.gendut.klipp.engine.Look, modifier: Modifier = Modifier) {
+internal fun Scopes(c: ColorClip, state: EditorState, gs: GradeState, kind: Int, look: se.gendut.klipp.engine.Look, modifier: Modifier = Modifier) {
     val ctx = LocalContext.current
     val grade = gs.shown(c.id)
     // fifths of a second in the source – changes rarely, so the scope doesn't recompose every frame

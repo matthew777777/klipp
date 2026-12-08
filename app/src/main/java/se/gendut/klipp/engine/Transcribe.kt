@@ -159,47 +159,10 @@ object SpeechModels {
     fun file(c: Context, m: SpeechModel) = File(dir(c), m.fileName)
     fun ready(c: Context, m: SpeechModel) = file(c, m).let { it.isFile && it.length() == m.bytes }
 
-    /** Downloads the model (resumes an interrupted download). [onProgress] 0..1. */
-    suspend fun download(c: Context, m: SpeechModel, onProgress: (Float) -> Unit) = withContext(Dispatchers.IO) {
-        val out = file(c, m)
-        if (ready(c, m)) return@withContext
-        val part = File(out.path + ".part")
-        var have = if (part.isFile) part.length() else 0L
-        if (have > m.bytes) { part.delete(); have = 0 }
-        val conn = (URL(m.url).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 15_000
-            readTimeout = 30_000
-            instanceFollowRedirects = true
-            if (have > 0) setRequestProperty("Range", "bytes=$have-")
-        }
-        try {
-            val code = conn.responseCode
-            if (code != 200 && code != 206) error("server responded $code")
-            if (code == 200) have = 0 // the whole file from the start
-            conn.inputStream.use { input ->
-                java.io.FileOutputStream(part, have > 0).use { o ->
-                    val buf = ByteArray(1 shl 16)
-                    var n: Int
-                    var last = 0L
-                    while (input.read(buf).also { n = it } >= 0) {
-                        currentCoroutineContext().ensureActive()
-                        o.write(buf, 0, n)
-                        have += n
-                        if (have - last > 512 * 1024) { last = have; onProgress((have.toDouble() / m.bytes).toFloat().coerceIn(0f, 1f)) }
-                    }
-                    // flush to storage now (otherwise 50–200 MB is written out in the background while speech recognition
-                    // is computing, and an interrupted download can leave a file that looks complete but isn't)
-                    o.fd.sync()
-                }
-            }
-        } finally {
-            conn.disconnect()
-        }
-        if (part.length() != m.bytes) error("model download incomplete (${part.length()} of ${m.bytes} bytes)")
-        // the pinned file, nothing else: a different file (a changed or tampered download) is deleted, not used
-        if (!sha256(part).equals(m.sha256, ignoreCase = true)) { part.delete(); error("the downloaded model is not the expected file – try again") }
-        if (!part.renameTo(out)) error("could not save the model")
-        onProgress(1f)
+    /** Downloads the model (resumes an interrupted download; a whole one is checked and saved – [Download]). [onProgress] 0..1. */
+    suspend fun download(c: Context, m: SpeechModel, onProgress: (Float) -> Unit) {
+        if (ready(c, m)) return
+        Download(m.url, m.sha256, m.bytes, file(c, m)).run { have -> onProgress((have.toDouble() / m.bytes).toFloat().coerceIn(0f, 1f)) }
     }
 
     /** The file's SHA-256 as lowercase hex. */
@@ -220,8 +183,11 @@ object SpeechModels {
 object SpeechAudio {
     const val RATE = 16_000
 
-    /** [from]–[to] seconds in the file. The decoder is the hardware/system one; mixed down to mono and resampled to [target] Hz. */
-    suspend fun decode(context: Context, uri: Uri, from: Double, to: Double, target: Int = RATE): FloatArray = withContext(Dispatchers.Default) {
+    /**
+     * [from]–[to] seconds in the file. The decoder is the hardware/system one; mixed down to mono (the channels [picks]
+     * of the file's first audio stream – a clip's own, AudioChannels.Pick; empty: all) and resampled to [target] Hz.
+     */
+    suspend fun decode(context: Context, uri: Uri, from: Double, to: Double, target: Int = RATE, picks: List<Int> = emptyList()): FloatArray = withContext(Dispatchers.Default) {
         val ex = MediaExtractorCompat(androidx.media3.extractor.DefaultExtractorsFactory(), androidx.media3.datasource.DefaultDataSource.Factory(context))
         try {
             ex.setDataSource(uri, 0)
@@ -240,7 +206,9 @@ object SpeechAudio {
                 ex.seekTo((from * 1e6).toLong().coerceAtLeast(0), MediaExtractorCompat.SEEK_TO_PREVIOUS_SYNC)
                 var rate = runCatching { fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE) }.getOrDefault(48_000)
                 var channels = runCatching { fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT) }.getOrDefault(2)
-                var float = false
+                // (the decoder's output encoding: 16-bit unless it says otherwise – F103: 24- and 32-bit were read as 16)
+                var encoding = runCatching { fmt.getInteger(MediaFormat.KEY_PCM_ENCODING) }.getOrNull() ?: android.media.AudioFormat.ENCODING_PCM_16BIT
+                if (PcmSamples.bytesPer(encoding) == null) encoding = android.media.AudioFormat.ENCODING_PCM_16BIT
                 val rs = Resampler(target)
                 // by its times where the player plays it by them (a file whose timing is off plays from its stand-in); a
                 // file in time – or whose timing is uncertain, as the preview plays it – by its sample count, and is
@@ -270,19 +238,15 @@ object SpeechAudio {
                         val f = codec.outputFormat
                         rate = runCatching { f.getInteger(MediaFormat.KEY_SAMPLE_RATE) }.getOrDefault(rate)
                         channels = runCatching { f.getInteger(MediaFormat.KEY_CHANNEL_COUNT) }.getOrDefault(channels)
-                        float = runCatching { f.getInteger(MediaFormat.KEY_PCM_ENCODING) }.getOrNull() == android.media.AudioFormat.ENCODING_PCM_FLOAT
+                        encoding = runCatching { f.getInteger(MediaFormat.KEY_PCM_ENCODING) }.getOrNull() ?: android.media.AudioFormat.ENCODING_PCM_16BIT
                     } else if (o >= 0) {
                         val eos = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                         if (info.size > 0) {
                             val b = codec.getOutputBuffer(o)!!.order(java.nio.ByteOrder.nativeOrder())
                             b.position(info.offset); b.limit(info.offset + info.size)
-                            val frames = info.size / (channels * (if (float) 4 else 2))
-                            val mono = FloatArray(frames)
-                            for (k in 0 until frames) {
-                                var s = 0f
-                                for (ch in 0 until channels) s += if (float) b.float else b.short / 32768f
-                                mono[k] = s / channels
-                            }
+                            val per = PcmSamples.bytesPer(encoding) ?: throw java.io.IOException("PCM encoding $encoding isn't supported")
+                            val usable = info.size / (channels * per) * channels * per
+                            val mono = PcmSamples.mono(PcmSamples.floats(b, usable, encoding), channels, picks)
                             placer.block(info.presentationTimeUs / 1e6, rate, mono) { v -> rs.push(v, rate, out) }
                         }
                         codec.releaseOutputBuffer(o, false)

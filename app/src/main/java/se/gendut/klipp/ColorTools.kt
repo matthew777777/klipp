@@ -616,10 +616,14 @@ object TrackService {
         // latest frame forward and backward respectively (written by the tracking threads)
         val fwd = java.util.concurrent.atomic.AtomicReference<Double?>(null)
         val bwd = java.util.concurrent.atomic.AtomicReference<Double?>(null)
-        fun toTimeline(src: Double) = (c.start + (src - c.srcIn) / kotlin.math.abs(c.speed).coerceAtLeast(1e-6)).toFloat().coerceIn(c.start, c.end)
+        // (the clip's own inverse of srcAt – F107: a forward-only formula put a reversed clip's frames at the mirrored time)
+        fun toTimeline(src: Double) = c.timelineAt(src)
         // (the project's grades the window is in: the track lands only there, on this clip – see GradeState.stillSame)
         val session = gs.session
         job = scope.launch {
+            // (this job: a later one replaces it – what it says at its end or late is said only while it is still the job, F108)
+            val self = coroutineContext.job
+            fun ours() = job === self || job == null
             // progress in the image: a few times per second
             val ticker = launch {
                 var lastF: Double? = null
@@ -641,7 +645,7 @@ object TrackService {
             }
             try {
                 val t0 = System.nanoTime()
-                val fresh = se.gendut.klipp.engine.WindowTracker.track(ctx, uri, ref, lo, hi, base, { p -> scope.launch { progress = p } },
+                val fresh = se.gendut.klipp.engine.WindowTracker.track(ctx, uri, ref, lo, hi, base, { p -> scope.launch { if (ours()) progress = p } },
                     onSample = { smp ->
                         samples += smp
                         if (smp.t >= ref) fwd.set(smp.t) else bwd.set(smp.t)
@@ -662,7 +666,7 @@ object TrackService {
                 message = Str.t(R.string.colortools_tracked, track.end - track.t0, secs) +
                     (if (track.weak > 0) " · " + Str.p(R.plurals.colortools_uncertain_frames, track.weak, track.weak) else "")
             } catch (e: kotlinx.coroutines.CancellationException) {
-                message = Str.t(if (left === coroutineContext.job) R.string.analysis_left_project else R.string.colortools_tracking_cancelled)
+                if (ours()) message = Str.t(if (left === coroutineContext.job) R.string.analysis_left_project else R.string.colortools_tracking_cancelled)
                 clouds.remove(key)
                 throw e
             } catch (e: Throwable) {
@@ -670,10 +674,7 @@ object TrackService {
                 clouds.remove(key)
             } finally {
                 ticker.cancel()
-                progress = null
-                target = null
-                partial = null
-                partialBase = null
+                if (ours()) { progress = null; target = null; partial = null; partialBase = null }
             }
         }
     }
@@ -1182,6 +1183,9 @@ object StabService {
         // (the project's grades the clip is in: the result lands only there, on this clip – see GradeState.publish)
         val session = gs.session
         job = scope.launch {
+            // (this job: a later one replaces it – what it says at its end or late is said only while it is still the job, F108)
+            val self = coroutineContext.job
+            fun ours() = job === self || job == null
             try {
                 val t0 = System.nanoTime()
                 // whole-image motion frame by frame (new points in every frame, across the whole image)
@@ -1189,7 +1193,7 @@ object StabService {
                     // motion blur: the camera path and the motion of every part of the picture, from the same frames
                     val id = se.gendut.klipp.engine.MotionFlow.newId()
                     val (path, w) = se.gendut.klipp.engine.WindowTracker.cameraPath(ctx, uri, lo, hi,
-                        flow = { rot -> se.gendut.klipp.engine.MotionFlow.Writer(se.gendut.klipp.engine.MotionFlow.file(ctx, id), rot) }) { p -> scope.launch { progress = p } }
+                        flow = { rot -> se.gendut.klipp.engine.MotionFlow.Writer(se.gendut.klipp.engine.MotionFlow.file(ctx, id), rot) }) { p -> scope.launch { if (ours()) progress = p } }
                     val saved = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { w?.close() == true }
                     val kept = gs.publish(session, c) { g -> g.copy(mblur = se.gendut.klipp.engine.MotionBlur(path.withSmooth(0f), g.mblur?.shutter ?: 180f, if (saved) id else null)) }
                     if (!kept) {
@@ -1198,7 +1202,7 @@ object StabService {
                     }
                     return@launch
                 }
-                val path = se.gendut.klipp.engine.WindowTracker.cameraPath(ctx, uri, lo, hi) { p -> scope.launch { progress = p } }.first
+                val path = se.gendut.klipp.engine.WindowTracker.cameraPath(ctx, uri, lo, hi) { p -> scope.launch { if (ours()) progress = p } }.first
                 val st = se.gendut.klipp.engine.Stabilization(path.withSmooth(0f), strength, mode, maxZoom)
                 // the path is solved (and the zoom computed) here, not when the first frame is drawn
                 val aspect = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { aspectOf(ctx, uri) } ?: (16f / 9f)
@@ -1208,14 +1212,13 @@ object StabService {
                 message = Str.t(R.string.colortools_stabilized, path.end - path.t0, (System.nanoTime() - t0) / 1e9, (z - 1f) * 100f) +
                     (if (z >= st.maxZoom - 0.001f && st.maxZoom > 1f) " " + Str.t(R.string.colortools_stab_zoom_cap) else "")
             } catch (e: kotlinx.coroutines.CancellationException) {
-                message = Str.t(if (left === coroutineContext.job) R.string.analysis_left_project
+                if (ours()) message = Str.t(if (left === coroutineContext.job) R.string.analysis_left_project
                     else if (blurOnly) R.string.colortools_motion_blur_cancelled else R.string.colortools_stab_cancelled)
                 throw e
             } catch (e: Throwable) {
                 message = Str.t(if (blurOnly) R.string.colortools_motion_blur_failed else R.string.colortools_stab_failed, e.message ?: e.javaClass.simpleName)
             } finally {
-                progress = null
-                target = null
+                if (ours()) { progress = null; target = null }
             }
         }
     }

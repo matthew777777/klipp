@@ -250,6 +250,8 @@ fun VideoPickerScreen(onImport: (List<Uri>) -> Unit, onFilesApp: () -> Unit, onC
     }
     // picked, in the order they were picked
     var picked by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var specsOf by remember { mutableStateOf<Uri?>(null) }
+    specsOf?.let { u -> ClipSpecsDialog17u(u) { specsOf = null } }
     var rawShown by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var sort by remember { mutableStateOf(PickSort.load(ctx)) }
 
@@ -259,6 +261,10 @@ fun VideoPickerScreen(onImport: (List<Uri>) -> Unit, onFilesApp: () -> Unit, onC
         Row(Modifier.fillMaxWidth().height(60.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             RoundIcon(Ic.Close, stringResource(R.string.videopicker17u_close)) { onClose() }
             Text(stringResource(R.string.videopicker17u_title), color = K.OnSurface, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.weight(1f))
+            // Klipp Lab: the last picked video's details (codec, colour, HDR and its nits, sound, device)
+            val infoOf = picked.lastOrNull()?.takeIf { u -> runCatching { se.gendut.klipp.engine.RawKind.displayName(ctx, u) }.getOrNull()
+                ?.substringAfterLast('.', "")?.lowercase() !in setOf("mcraw", "rraw", "craw", "dng", "zip") }
+            if (infoOf != null) RoundIcon(Ic.Info, "Clip details", modifier = Modifier.testTag("videoPicker:info")) { specsOf = infoOf }
             // Klipp Lab: how the cards are sorted (this list and the RAW tab), kept between visits
             PickSortButton(sort) { sort = it; PickSort.save(ctx, it) }
             PillButton(stringResource(R.string.videopicker17u_files_app), { onFilesApp() }, icon = Ic.Folder, filled = false, modifier = Modifier.padding(end = 8.dp).testTag("videoPicker:files"))
@@ -395,6 +401,10 @@ fun VideoPickerScreen(onImport: (List<Uri>) -> Unit, onFilesApp: () -> Unit, onC
 @Composable
 private fun VideoCard(v: VideoLibrary.Video, order: Int, onClick: () -> Unit) {
     val shape = RoundedCornerShape(14.dp)
+    val ctx = LocalContext.current
+    val tags by produceState(if (v.still) null else PickTags17u.cached(v.uri), v.uri, v.still) {
+        if (value == null && !v.still) value = withContext(TAGS_IO) { PickTags17u.of(ctx, v.uri) }
+    }
     Column(
         Modifier.clip(shape).background(K.SurfaceHigh)
             .then(if (order > 0) Modifier.border(3.dp, K.Primary, shape) else Modifier)
@@ -403,13 +413,7 @@ private fun VideoCard(v: VideoLibrary.Video, order: Int, onClick: () -> Unit) {
         Box {
             Thumb(v.uri, Modifier.fillMaxWidth().aspectRatio(16f / 9f))
             // Klipp Lab: the log curve the file names (or INSTA360), 10-BIT, the codec
-            if (!v.still) {
-                val ctx = LocalContext.current
-                val tags by produceState(PickTags17u.cached(v.uri), v.uri) {
-                    if (value == null) value = withContext(TAGS_IO) { PickTags17u.of(ctx, v.uri) }
-                }
-                PickTags17u.Row17u(tags, Modifier.align(Alignment.TopStart))
-            }
+            if (!v.still) PickTags17u.Row17u(tags, Modifier.align(Alignment.TopStart))
             Text(
                 if (v.still) stringResource(R.string.medialibrary_kind_picture) else durText(v.durationMs / 1000.0), color = K.OnSurface, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp).clip(RoundedCornerShape(6.dp)).background(K.Bg.copy(alpha = 0.7f)).padding(horizontal = 6.dp, vertical = 2.dp),

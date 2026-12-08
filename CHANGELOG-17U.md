@@ -9,6 +9,24 @@ The fork's priority: log video, above all from George's camera mods for the Xiao
 other log profiles, HLG out); their Dolby Vision video next. All while staying a general video editor for any phone
 and any footage.
 
+## 0.23.0-alpha.14-17u.1
+
+Based on Klipp 0.23.0-alpha.14 (see Klipp's changelog: among them hold to compare and a floating scope on the color
+page, a caption track exported as SRT, a RAW develop that lands only in the project it was asked from, and unreadable
+frames left out of a develop). Everything below was tested on a Xiaomi 17 Ultra, unless it says otherwise.
+
+- Import: an ⓘ beside the sort shows the last picked video's details - the file (size, duration, overall bit rate,
+  recording date), the device that made it, the picture (codec, Dolby Vision profile and its base layer, size, frame
+  rate, frames, bit depth, primaries, transfer, range, HDR), the sound, and the log Klipp found. For Xiaomi Log the
+  file doesn't name its curve, so it says the curve Klipp reads it as (Settings → Xiaomi LOG clips). Tested with the
+  camera's Dolby Vision and APV log clips and a Klipp Dolby Vision export. Not for RAW clips. HDR10's mastering
+  display, MaxCLL and MaxFALL rows (PQ files) are not tested yet.
+- Dolby Vision clips: their brightness in nits, from the clip's own Dolby Vision metadata (L1, set per frame by the
+  camera) - the brightest frame, the range of the frames' averages and the mastering display. Every frame's metadata
+  is read, without decoding the picture (about 1 s for 800 frames); clips longer than about a minute at 60 fps are read
+  one frame in n. FFmpeg 6.1 doesn't accept the Xiaomi files' metadata (extra bits in one of its fields), so Klipp Lab
+  reads it itself, as quietvoid's dovi_tool (MIT) reads it.
+
 ## 0.23.0-alpha.13-17u.1
 
 Based on Klipp 0.23.0-alpha.13 - alpha.11 and alpha.13 merged (see Klipp's changelog: among them one continuous
