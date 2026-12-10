@@ -29,7 +29,9 @@ import java.util.concurrent.ConcurrentHashMap
  */
 object PickTags17u {
     data class Tags(val log: OpenDrt.Input?, val insta: Boolean, val bits: Int, val codec: String?, val hdr: se.gendut.klipp.engine.Hdr17u.Kind? = null,
-                    val dolby: Boolean = false, val xiaomiLog: Boolean = false) {
+                    val dolby: Boolean = false, val xiaomiLog: Boolean = false,
+                    /** Klipp Lab: a MotionCam export naming a curve/gamut pair Klipp doesn't read (see CameraLog.motionCamUnknown). */
+                    val motionCamPair: String? = null) {
         /** Log by the file's word: a curve it names, or Xiaomi's log switch (no curve named). */
         val anyLog get() = log != null || xiaomiLog
     }
@@ -71,7 +73,8 @@ object PickTags17u {
             codec = codecName(boxes?.video?.firstOrNull()),
             // HLG / PQ (MotionCam's ProRes in HLG, a phone's HDR video)
             hdr = se.gendut.klipp.engine.Hdr17u.of(c, uri),
-        ).copy(dolby = ex.dolby, xiaomiLog = ex.xiaomiLog)
+        ).copy(dolby = ex.dolby, xiaomiLog = ex.xiaomiLog,
+            motionCamPair = if (log == null) boxes?.let { CameraLog.motionCamUnknown(se.gendut.klipp.engine.RawKind.displayName(c, uri), it.meta) } else null)
         cache[k] = t
         CameraLog.remember(uri, log)
         if (log == null && t.xiaomiLog) CameraLog.rememberXiaomi(uri)
@@ -135,13 +138,16 @@ object PickTags17u {
     private val MAKER = Color(0xFF5B5B66)
     private val DEEP = Color(0xFF12A594)
     private val HDR = Color(0xFFD9822B)
+    private val WARN = Color(0xFFB3261E)
 
     /** The card's tags, top left over the preview. */
     @Composable
     fun Row17u(t: Tags?, modifier: Modifier = Modifier) {
         if (t == null) return
         val items = listOfNotNull(
-            t.log?.let { short(it) to LOG } ?: if (t.xiaomiLog) "LOG" to LOG else if (t.insta) "INSTA360" to MAKER else null,
+            t.log?.let { short(it) to LOG } ?: if (t.xiaomiLog) "LOG" to LOG else if (t.insta) "INSTA360" to MAKER
+                // a MotionCam pair Klipp doesn't read: said, so the curve is picked by hand
+                else if (t.motionCamPair != null) "LOG?" to WARN else null,
             if (t.dolby) "DOLBY VISION" to HDR else t.hdr?.let { it.tag to HDR },
             if (t.bits >= 10) "${t.bits}-BIT" to DEEP else null,
             t.codec?.let { it.uppercase() to K.Bg.copy(alpha = 0.7f) },

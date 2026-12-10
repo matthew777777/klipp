@@ -262,8 +262,8 @@ fun VideoPickerScreen(onImport: (List<Uri>) -> Unit, onFilesApp: () -> Unit, onC
             RoundIcon(Ic.Close, stringResource(R.string.videopicker17u_close)) { onClose() }
             Text(stringResource(R.string.videopicker17u_title), color = K.OnSurface, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.weight(1f))
             // Klipp Lab: the last picked video's details (codec, colour, HDR and its nits, sound, device)
-            val infoOf = picked.lastOrNull()?.takeIf { u -> runCatching { se.gendut.klipp.engine.RawKind.displayName(ctx, u) }.getOrNull()
-                ?.substringAfterLast('.', "")?.lowercase() !in setOf("mcraw", "rraw", "craw", "dng", "zip") }
+            // (RAW videos too: their details come from their own metadata)
+            val infoOf = picked.lastOrNull()
             if (infoOf != null) RoundIcon(Ic.Info, "Clip details", modifier = Modifier.testTag("videoPicker:info")) { specsOf = infoOf }
             // Klipp Lab: how the cards are sorted (this list and the RAW tab), kept between visits
             PickSortButton(sort) { sort = it; PickSort.save(ctx, it) }
@@ -405,17 +405,37 @@ private fun VideoCard(v: VideoLibrary.Video, order: Int, onClick: () -> Unit) {
     val tags by produceState(if (v.still) null else PickTags17u.cached(v.uri), v.uri, v.still) {
         if (value == null && !v.still) value = withContext(TAGS_IO) { PickTags17u.of(ctx, v.uri) }
     }
+    // Klipp Lab: a video MediaStore knows no length of (a folder source's card, or a file Android can't open as it is -
+    // Blackmagic Camera's empty metadata fields, read through QtFixProvider): its length and size read from the file
+    val fixed by produceState<Triple<Uri, Long, String>?>(null, v.uri, v.still, v.durationMs) {
+        if (v.still || v.durationMs > 0) return@produceState
+        value = withContext(TAGS_IO) {
+            // (the file itself when Android reads it - a card from a folder source has no MediaStore length either)
+            val u = QtFix17u.wrap(ctx, v.uri)
+            val m = android.media.MediaMetadataRetriever()
+            try {
+                m.setDataSource(ctx, u)
+                val d = m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                val w = m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+                val h = m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+                if (d <= 0) CrashReport.note("no length for ${v.name}: the retriever read none")
+                Triple(u, d, if (w != null && h != null) "${w}×${h}" else "")
+            } catch (e: Exception) {
+                CrashReport.note("no length for ${v.name}: Android can't read it (${e.javaClass.simpleName} ${e.message})"); null
+            } finally { runCatching { m.release() } }
+        }
+    }
     Column(
         Modifier.clip(shape).background(K.SurfaceHigh)
             .then(if (order > 0) Modifier.border(3.dp, K.Primary, shape) else Modifier)
             .clickable(onClick = onClick).testTag("video:${v.name}")
     ) {
         Box {
-            Thumb(v.uri, Modifier.fillMaxWidth().aspectRatio(16f / 9f))
+            Thumb(fixed?.first ?: v.uri, Modifier.fillMaxWidth().aspectRatio(16f / 9f))
             // Klipp Lab: the log curve the file names (or INSTA360), 10-BIT, the codec
             if (!v.still) PickTags17u.Row17u(tags, Modifier.align(Alignment.TopStart))
             Text(
-                if (v.still) stringResource(R.string.medialibrary_kind_picture) else durText(v.durationMs / 1000.0), color = K.OnSurface, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
+                if (v.still) stringResource(R.string.medialibrary_kind_picture) else durText((fixed?.second ?: v.durationMs) / 1000.0), color = K.OnSurface, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp).clip(RoundedCornerShape(6.dp)).background(K.Bg.copy(alpha = 0.7f)).padding(horizontal = 6.dp, vertical = 2.dp),
             )
             if (order > 0) Box(
@@ -425,7 +445,7 @@ private fun VideoCard(v: VideoLibrary.Video, order: Int, onClick: () -> Unit) {
         }
         Text(v.name, color = K.OnSurface, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 8.dp))
         val meta = listOfNotNull(
-            if (v.width > 0 && v.height > 0) "${v.width}×${v.height}" else null,
+            if (v.width > 0 && v.height > 0) "${v.width}×${v.height}" else fixed?.third?.takeIf { it.isNotEmpty() },
             android.text.format.DateFormat.format("d MMM HH:mm", v.time).toString(),
         ).joinToString(" · ")
         Text(meta, color = K.OnSurfaceVar, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 2.dp, bottom = 8.dp))

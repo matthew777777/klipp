@@ -9,6 +9,37 @@ The fork's priority: log video, above all from George's camera mods for the Xiao
 other log profiles, HLG out); their Dolby Vision video next. All while staying a general video editor for any phone
 and any footage.
 
+## 0.23.0-alpha.15-17u.1
+
+Based on Klipp 0.23.0-alpha.15 (see Klipp's changelog: among them 5.1 sound played whole, folded down to stereo;
+exports longer than about 9 minutes with a title or an upper layer no longer failing; Normalize reaching the chosen
+target through a limiter; a + on edit points to add a transition; and a RAW clip that can't be imported taken out
+instead of left as a placeholder). Everything below was tested on a Xiaomi 17 Ultra, unless it says otherwise.
+
+- Guide: a step-by-step guide (docs/GUIDE.md) - what to do with each kind of file (SDR, HDR, log, RAW), editing,
+  grading and export - with a link to it in Settings → Help.
+- Blackmagic Camera MOV files open (tested with Blackmagic Cam on an iPhone 16 Pro): Android's reader refused them
+  because of empty text fields in their QuickTime metadata (project name, title, director…). Klipp Lab hands Android
+  the file without those fields; the file itself isn't changed. Cards, thumbnails, Clip details, import and playback
+  work, Dolby Vision included.
+- iPhone spatial audio: an iPhone 16 MOV carries a second, 4-channel spatial sound track (APAC) that Android can't
+  decode, and it came in as a silent A2 clip. It's now left off the timeline; the stereo sound stays.
+- Import cards: a video whose length the phone's media index doesn't have (MotionCam log exports showed 0:00) has
+  its length and thumbnail read from the file.
+- MotionCam log exports with a curve and gamut pair Klipp doesn't read (e.g. S-Log3 with ARRI Wide Gamut 3): a red
+  LOG? tag on the card, and Clip details says to pick the curve in the clip's EI chip, or to export one of
+  MotionCam's own pairs (e.g. S-Log3 / S-Gamut3.Cine).
+- Clip details (ⓘ) for RAW clips too (.mcraw, .rraw, DNG folders, .CRAW), from the file's own metadata: sensor
+  size, frame rate, frames, bit depth and white level, black level, colour filter, as-shot neutral, ISO and shutter
+  (MotionCam), sensor orientation, the sound, and whatever else the file names. Tested with .mcraw and .rraw; DNG
+  folders and .CRAW not tested yet.
+- Clip details, HDR10: the mastering display (nits and primaries), MaxCLL and MaxFALL are read from the file itself
+  (its mdcv / clli boxes, or the first frame's SEI), since Android's reader doesn't pass them on. Tested with a PQ
+  file (mastering 0.005-1000 nits, BT.2020, MaxCLL 1000, MaxFALL 400). A file with no recording date (QuickTime's
+  1904) shows none, and a transfer the file doesn't mark shows as "Not marked in the file".
+- Settings → MCRAW test → Player played black: a player started again (when the view changed size) could still be
+  opening the file and took the screen from the new one. One player at a time now (23-24 fps on a 4096×3072 .mcraw).
+
 ## 0.23.0-alpha.14-17u.1
 
 Based on Klipp 0.23.0-alpha.14 (see Klipp's changelog: among them hold to compare and a floating scope on the color

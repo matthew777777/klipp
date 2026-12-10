@@ -293,12 +293,18 @@ fun Timeline(state: EditorState, tool: Tool, modifier: Modifier = Modifier) {
     val fadeDotInsetPx = with(density) { 9.dp.toPx() }
     /** A fade dragged this close to nothing snaps to nothing (a short distance: short fades stay possible). */
     val fadeZeroPx = with(density) { 6.dp.toPx() }
+    /** How far down from the clip's top its fade dots can be grabbed: the top 40 % of the track, between these two (on a
+     *  low track the rest of the edge trims – the dots took nearly all of it). */
     val fadeTopPx = with(density) { 24.dp.toPx() }
+    val fadeTopMinPx = with(density) { 14.dp.toPx() }
     val transEdgePx = with(density) { 14.dp.toPx() }
     /** How far outside a transition its edge can be grabbed. */
     val transEdgeOutPx = with(density) { 6.dp.toPx() }
     /** A tap this close to the edit point selects it (instead of the clip). */
     val cutTapPx = with(density) { 14.dp.toPx() }
+    // the + on an edit point without a transition: its size, and how wide both clips must be for it (as simple mode's)
+    val plusArmPx = with(density) { 4.5.dp.toPx() }
+    val plusRoomPx = with(density) { 40.dp.toPx() }
     /** Any clip's edge can be dragged (trim) within this distance inside the clip. */
     val edgePx = with(density) { 12.dp.toPx() }
     /** A clip released this far above the tracks (or flung up) is deleted. */
@@ -789,13 +795,15 @@ fun Timeline(state: EditorState, tool: Tool, modifier: Modifier = Modifier) {
                                     val ty = yOf(a.track.value)
                                     val x0 = a.start.value * pps
                                     val x1 = (a.start.value + a.len.value) * pps
-                                    if (y >= ty - 6f && y <= ty + fadeTopPx && x1 - x0 > fadeZonePx * 2) {
-                                        // (where the dots are drawn: in the corners, or at the ends of the fades there are)
+                                    val fadeTop = (hOf(a.track.value) * 0.4f).coerceIn(fadeTopMinPx, fadeTopPx)
+                                    if (y >= ty - 6f && y <= ty + fadeTop && x1 - x0 > fadeZonePx * 2) {
+                                        // (where the dots are drawn: in the corners, or at the ends of the fades there are) –
+                                        // only near the dot and inside the clip: outside its edge, the drag trims
                                         val nearIn = abs(cx - (x0 + fadeDotInsetPx + fadeReach(state.transitions, null, sel, true) * pps))
                                         val nearOut = abs(cx - (x1 - fadeDotInsetPx - fadeReach(state.transitions, null, sel, false) * pps))
-                                        val zone = fadeZonePx * 0.65f
-                                        if (nearIn <= zone && nearIn <= nearOut) return@run Hit.Fade(sel, true)
-                                        if (nearOut <= zone) return@run Hit.Fade(sel, false)
+                                        val zone = fadeZonePx * 0.5f
+                                        if (cx >= x0 && nearIn <= zone && nearIn <= nearOut) return@run Hit.Fade(sel, true)
+                                        if (cx <= x1 && nearOut <= zone) return@run Hit.Fade(sel, false)
                                     }
                                 }
                             }
@@ -2299,8 +2307,57 @@ fun Timeline(state: EditorState, tool: Tool, modifier: Modifier = Modifier) {
                     if (tr.anchor != -1) drawRoundRect(K.OnSurface.copy(alpha = 0.8f), Offset(x0 + 2.dp.toPx(), top + h * 0.3f), Size(gw, h * 0.4f), CornerRadius(gw / 2))
                     if (tr.anchor != 1) drawRoundRect(K.OnSurface.copy(alpha = 0.8f), Offset(x1 - 2.dp.toPx() - gw, top + h * 0.3f), Size(gw, h * 0.4f), CornerRadius(gw / 2))
                 }
+                // where two video clips meet without a transition: a small + on the edit point (a tap there selects it, and
+                // the transitions come up – as simple mode's strip shows it). Not on the selected clip's edges (its trim
+                // handles), not between clips too narrow for it, not while something is dragged or the razor is out
+                // (the chosen edit point drawn as its + here – then not as the marker below)
+                var plusChosen = false
+                if (tool != Tool.RAZOR && state.props != null && !state.groupSelected && anims.values.none { it.lift.value > 0.01f }) {
+                    for ((l, r) in state.cutPairs()) {
+                        if (l.kind.track != TrackKind.VIDEO || l.id == state.selected || r.id == state.selected) continue
+                        if (minOf(l.length, r.length) * pps < plusRoomPx) continue
+                        val chosen = state.selectedCut?.let { it.left == l.id && it.right == r.id } == true
+                        if (state.transitions.any { it.track == l.track && it.anchor == 0 && abs(it.cut - r.start) < 0.02f }) continue
+                        val x = r.start * pps - sx()
+                        val top = rulerPx + yOf(l.track.toFloat()) - scrollY
+                        val h = hOf(l.track.toFloat())
+                        if (x < -20f || x > size.width + 20f || top + h < rulerPx || top > size.height) continue
+                        val c = Offset(x, top + h / 2f)
+                        // a bare +, no disc – a dark edge under it keeps it readable on any picture
+                        val arm = minOf(plusArmPx, h / 2f - 3.dp.toPx()) * (if (chosen) 1.12f else 1f)
+                        if (arm < 3.dp.toPx()) continue
+                        // chosen: the + in the accent, and the two clips' ends at the edit point framed in it (inside their
+                        // edges, as a selected clip's border) – which two clips meet there
+                        if (chosen) {
+                            val bw = 2.dp.toPx()
+                            val reach = 16.dp.toPx()
+                            val cTop = top + clipInsetPx + bw / 2
+                            val cH = h - clipInsetPx * 2 - bw
+                            val rad = CornerRadius(8.dp.toPx() - bw / 2)
+                            val lx0 = l.start * pps - sx()
+                            val rx1 = (r.start + r.length) * pps - sx()
+                            // (open around the + itself, so the two don't run together)
+                            val gap = arm + 3.dp.toPx()
+                            for ((y0, y1) in listOf(top to c.y - gap, c.y + gap to top + h)) {
+                                clipRect(maxOf(lx0, x - reach), y0, x, y1) {
+                                    drawRoundRect(K.Primary, Offset(lx0 + bw / 2, cTop), Size(x - lx0 - bw, cH), rad, style = androidx.compose.ui.graphics.drawscope.Stroke(bw))
+                                }
+                                clipRect(x, y0, minOf(rx1, x + reach), y1) {
+                                    drawRoundRect(K.Primary, Offset(x + bw / 2, cTop), Size(rx1 - x - bw, cH), rad, style = androidx.compose.ui.graphics.drawscope.Stroke(bw))
+                                }
+                            }
+                        }
+                        if (chosen) plusChosen = true
+                        val sw = (if (chosen) 2.2 else 1.5).dp.toPx()
+                        val round = androidx.compose.ui.graphics.StrokeCap.Round
+                        for ((col, w) in listOf(Color.Black.copy(alpha = 0.55f) to sw + 2.dp.toPx(), (if (chosen) K.Primary else Color.White) to sw)) {
+                            drawLine(col, Offset(c.x - arm, c.y), Offset(c.x + arm, c.y), w, cap = round)
+                            drawLine(col, Offset(c.x, c.y - arm), Offset(c.x, c.y + arm), w, cap = round)
+                        }
+                    }
+                }
                 // selected edit point: a bright marker over the boundary
-                state.selectedCut?.let { cut ->
+                state.selectedCut?.takeUnless { plusChosen }?.let { cut ->
                     val x = cut.t * pps - sx()
                     val top = rulerPx + yOf(cut.track.toFloat()) - scrollY
                     val h = hOf(cut.track.toFloat())

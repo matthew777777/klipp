@@ -82,7 +82,8 @@ fun McrawPlayerScreen17u(uri: Uri, onClose: () -> Unit) {
                                 s = android.view.Surface(st); surface = Triple(s!!, w, h)
                             }
                             override fun onSurfaceTextureSizeChanged(st: android.graphics.SurfaceTexture, w: Int, h: Int) {
-                                s?.let { surface = Triple(it, w, h) }
+                                // (the same size again is no change: each change starts the player over)
+                                s?.let { if (surface?.second != w || surface?.third != h) surface = Triple(it, w, h) }
                             }
                             override fun onSurfaceTextureDestroyed(st: android.graphics.SurfaceTexture): Boolean {
                                 player.stop(); surface = null; s?.release(); s = null; return true

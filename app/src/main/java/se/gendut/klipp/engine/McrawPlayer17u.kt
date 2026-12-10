@@ -45,9 +45,15 @@ class McrawPlayer17u(private val ctx: Context, private val src: Uri) {
 
     /** Starts on [surface] ([sw] × [sh] pixels) developing into [outKey] (an [OpenDrt.Input] key). */
     fun start(surface: android.view.Surface, sw: Int, sh: Int, outKey: String) = synchronized(lock) {
+        val old = thread
         stop0()
         val my = ++gen
         thread = Thread({
+            // Klipp Lab: only one player may hold the view's surface. An older one can still be inside a long step that
+            // doesn't stop when told (opening a big file, reading its sound) - it used to reach the surface after this
+            // one and keep it, and this one drew on nothing (EGL error 0x3003, a black player): wait for it to end
+            runCatching { old?.join() }
+            if (gen != my) return@Thread
             runCatching { run(surface, sw, sh, outKey, my) }.onFailure {
                 if (gen == my) stats = "Stopped: ${it.message ?: it}"
                 android.util.Log.e("KlippMcraw", "player", it)
@@ -107,6 +113,20 @@ class McrawPlayer17u(private val ctx: Context, private val src: Uri) {
         }
     }
 
+    /** Klipp Lab: one frame's GL error, the pixel drawn at ([x], [y]) and a few of its raw values, to the trail log. */
+    private fun trace(f: Frame, g: McrawConvert.Gl, x: Int, y: Int, w: Int, ch: Int) {
+        val err = GLES30.glGetError()
+        val px = ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder())
+        GLES30.glReadPixels(x, y, 1, 1, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, px)
+        val rgba = IntArray(4) { px.get(it).toInt() and 0xff }
+        val sb = f.buf.duplicate().order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+        val mid = (ch / 2) * w + w / 2
+        val raw = IntArray(4) { (sb.get((mid + it).coerceIn(0, sb.limit() - 1)).toInt() and 0xffff) }
+        val m = f.meta
+        se.gendut.klipp.CrashReport.note("mcraw player frame ${f.index}: gl error 0x${Integer.toHexString(err)}, pixel ${rgba.joinToString()}, " +
+            "raw mid ${raw.joinToString()}, ${w}x$ch, black ${m?.optJSONArray("dynamicBlackLevel")} white ${m?.optDouble("dynamicWhiteLevel")} meta ${m != null}")
+    }
+
     private fun run(surface: android.view.Surface, sw: Int, sh: Int, outKey: String, my: Int) {
         fun running() = gen == my
         check(lib.available) { "RAW library not loaded" }
@@ -162,10 +182,19 @@ class McrawPlayer17u(private val ctx: Context, private val src: Uri) {
                 }
             }
 
+            // (a newer start or a stop while the steps above ran: leave the surface to it)
+            if (!running()) return
             val out = OpenDrt.Input.of(outKey)
             // 8-bit: what the view shows (a TextureView); the develop itself computes in float either way
             val g = McrawConvert.Gl(surface, w, hh, ch, vw, vh, bits = 8, recordable = false)
             gl = g
+            run {
+                val qw = IntArray(1); val qh = IntArray(1)
+                android.opengl.EGL14.eglQuerySurface(g.display, g.eglSurface, android.opengl.EGL14.EGL_WIDTH, qw, 0)
+                android.opengl.EGL14.eglQuerySurface(g.display, g.eglSurface, android.opengl.EGL14.EGL_HEIGHT, qh, 0)
+                se.gendut.klipp.CrashReport.note("mcraw player #$my: surface ${qw[0]}x${qh[0]} (view ${sw}x$sh), framebuffer 0x" +
+                    Integer.toHexString(GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)))
+            }
             var shownEi = ei
             g.setup(c.optString("sensorArrangment", "rggb"), c, McrawConvert.colorMatrix(c, ff, out.gamut), McrawConvert.headroom(shownEi), true, out.oetf)
             var shownWb = temp to tint
@@ -189,6 +218,7 @@ class McrawPlayer17u(private val ctx: Context, private val src: Uri) {
             }
             var wasPlaying = false
             var needDraw = true
+            var traced = 0
 
             // stats over half a second
             var shown = 0; var dropped = 0; var drawNs = 0L; var lastStats = System.nanoTime()
@@ -240,6 +270,8 @@ class McrawPlayer17u(private val ctx: Context, private val src: Uri) {
                 GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
                 GLES30.glViewport(vx, vy, vw, vh)
                 if (f.meta != null) g.drawFrame(f.buf, f.meta, c)
+                // (the first frames: what the GL says and what reached the screen - the picture stayed black, at full speed)
+                if (traced < 3) { traced++; trace(f, g, vx + vw / 2, vy + vh / 2, w, ch) }
                 g.swap()
                 drawNs += System.nanoTime() - td
                 free.offer(f.buf)

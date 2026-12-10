@@ -71,8 +71,13 @@ class ProjectController(
     /** Increases on every timeline change – playback rebuilds its composition. */
     var revision by mutableIntStateOf(0)
         private set
-    var busy by mutableStateOf(false)
-        private set
+    /**
+     * Imports, folder searches, reopenings and develops under way: busy while any one of them runs. One shared flag was
+     * cleared by whichever ended first – a short folder search ending while a long import still prepared its files said
+     * "done" (the alpha.14 review's R06).
+     */
+    private var busyJobs by androidx.compose.runtime.mutableIntStateOf(0)
+    val busy: Boolean get() = busyJobs > 0
 
     private val uris = mutableMapOf<Long, Uri>()
     private val crawSources = androidx.compose.runtime.mutableStateMapOf<Long, CrawSource>()
@@ -181,7 +186,7 @@ class ProjectController(
     // the open project's side of the MotionCam develops (McrawStore): set while this controller lives
     private val mcrawRelink: (Uri, Uri) -> Unit = { old, new -> relinkMcraw17u(old, new) }
     private val mcrawHas: (Uri) -> Boolean = { u -> uris.containsValue(u) }
-    private val mcrawRemove: (Uri) -> Unit = { u -> uris.filterValues { it == u }.keys.toList().takeIf { it.isNotEmpty() }?.let { deleteMedia(it, emptyList()) } }
+    private val mcrawRemove: (Uri, String) -> Unit = { u, why -> removePlaceholder(u, why) }
     // (an import done: what it left as placeholders is developed now, not at the project's next change)
     private val mcrawKick: () -> Unit = { runCatching { McrawStore.finishDrafts(context, uris.values.toList()) } }
 
@@ -228,10 +233,33 @@ class ProjectController(
         }
     }
 
+    /**
+     * A RAW placeholder whose video can't be imported ([McrawStore.giveUp]): its media and clips go, as the app's own
+     * step (no undo brings back a clip that never plays), and [why] is said. Nothing when the open project doesn't have it.
+     */
+    private fun removePlaceholder(u: Uri, why: String) = scope.launch {
+        var removed = false
+        editLock.withLock {
+            val items = uris.filterValues { it == u }.keys.toList()
+            if (items.isEmpty()) return@withLock
+            val clips = snapshot.sequence?.let { q -> (q.video + q.audio).flatMap { t -> t.clips.filter { it.item in items }.map { it.id } } }.orEmpty()
+            silently {
+                if (clips.isNotEmpty()) engine.tryExec("edit.clear", JSONObject().put("clips", JSONArray(clips)))
+                engine.tryExec("project.delete", JSONObject().put("items", JSONArray(items)))
+            }
+            items.forEach { uris.remove(it); offline.remove(it) }
+            refresh(true)
+            saveLocked()
+            removed = true
+        }
+        if (removed) onMessage(why)
+    }
+
     /** Set by the UI: opens the file picker for captions. */
     var captionPicker: (() -> Unit)? = null
     /** Asks where to save a file named as given; the callback gets the place (null: called off). Set by the app. */
-    var captionSaver: ((String, (Uri?) -> Unit) -> Unit)? = null
+    /** Asks where to save a file named as given; the place comes back to [srtPicked] (also after the app was recreated). */
+    var captionSaver: ((String) -> Unit)? = null
 
     /**
      * The file to decode for a media item; negative ids = reversed clips' files ([Reversals]). A ProRes source decodes
@@ -298,32 +326,51 @@ class ProjectController(
      * with files of its name but none of them the same is asked about ([relinkDoubts]). Reports how many were found.
      */
     fun relinkFromFolder(tree: Uri) = scope.launch {
+        // (the project the search is for: another opened meanwhile has its own media under the same numbers – R02)
+        val epoch = projectEpoch
         val missing = snapshot.media.filter { it.offline }
         if (missing.isEmpty()) return@launch
-        busy = true
+        busyJobs++
         try {
             runCatching { context.contentResolver.takePersistableUriPermission(tree, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
             // the folder's files by name (lower case), subfolders a few levels down, a bounded number of entries
-            val files = withContext(kotlinx.coroutines.Dispatchers.IO) { folderFiles(tree) }
+            val search = withContext(kotlinx.coroutines.Dispatchers.IO) { folderFiles(tree) }
+            val files = search.walk.files
             fun nameOf(u: Uri?): String? = u?.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':')
             var found = 0
             val doubts = mutableListOf<RelinkDoubt>()
             editLock.withLock {
+                if (projectEpoch != epoch) return@launch onMessage(Str.t(R.string.projectcontroller_relink_elsewhere))
                 for (m in missing) {
                     val docs = FolderIndex.candidates(files, listOfNotNull(nameOf(offline[m.id]), m.name), m.fileSize)
                         .map { it to android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, it.id) }
                     if (docs.isEmpty()) continue
                     if (docs.any { (_, doc) -> linkFile(m.id, doc, checked = true) }) found++
-                    else doubts += RelinkDoubt(m.id, m.name, m.fileSize, m.duration, docs)
+                    else doubts += RelinkDoubt(m.id, m.name, m.fileSize, m.duration, docs, epoch)
                 }
                 refresh()
                 saveLocked()
+                // (published under the lock: no project opened between the search's end and its questions)
+                relinkDoubts = doubts
             }
-            relinkDoubts = doubts
-            onMessage(Str.t(R.string.projectcontroller_relinked, found, missing.size))
+            onMessage(Str.t(R.string.projectcontroller_relinked, found, missing.size) + searchLimits(search, found < missing.size))
         } finally {
-            busy = false
+            busyJobs--
         }
+    }
+
+    /**
+     * Where a folder search that didn't find everything didn't look – it stopped after so many files, didn't go deeper,
+     * couldn't read some folders – with the way out (a smaller folder); "" when it looked everywhere or found all (F04).
+     */
+    private fun searchLimits(s: FolderSearch, short: Boolean): String {
+        if (!short) return ""
+        val why = buildList {
+            if (s.walk.atLimit) add(Str.t(R.string.projectcontroller_search_at_limit, FolderIndex.LIMIT))
+            if (s.walk.tooDeep) add(Str.t(R.string.projectcontroller_search_too_deep, FolderIndex.DEPTH))
+            if (s.unreadable > 0) add(Str.p(R.plurals.projectcontroller_search_unreadable, s.unreadable, s.unreadable))
+        }
+        return if (why.isEmpty()) "" else " – " + Str.t(R.string.projectcontroller_search_partial, why.joinToString(", "))
     }
 
     /** Missing files the last folder search found only other files of the same name for ([RelinkDoubt]), asked one by one. */
@@ -332,8 +379,11 @@ class ProjectController(
 
     /** Links missing file [item] to the file [doc] the user chose among its [relinkDoubts] – as it is, unchecked. */
     fun relinkAnyway(item: Long, doc: Uri) = scope.launch {
+        val asked = relinkDoubts.firstOrNull { it.item == item }
         relinkDoubts = relinkDoubts.filter { it.item != item }
         editLock.withLock {
+            // (a question from another project's search – its item number is other media here: nothing linked, R02)
+            if (asked == null || asked.epoch != projectEpoch) return@withLock
             if (snapshot.media.none { it.id == item && it.offline }) return@withLock
             val ok = linkFile(item, doc, checked = false)
             refresh()
@@ -370,12 +420,14 @@ class ProjectController(
 
     /** Opens the missing MediaStore files again at their own addresses (after the videos permission was given). */
     fun reopenFromLibrary() = scope.launch {
+        val epoch = projectEpoch
         val todo = offline.filterValues { it.authority == android.provider.MediaStore.AUTHORITY }
         if (todo.isEmpty()) return@launch
-        busy = true
+        busyJobs++
         try {
             var found = 0
             editLock.withLock {
+                if (projectEpoch != epoch) return@launch
                 for ((id, u) in todo) {
                     val pfd = withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { context.contentResolver.openFileDescriptor(u, "r") }.getOrNull() } ?: continue
                     val ok = engine.tryExec("media.relink", JSONObject().put("item", id)
@@ -387,7 +439,7 @@ class ProjectController(
             }
             if (found > 0) onMessage(Str.t(R.string.projectcontroller_relinked, found, todo.size))
         } finally {
-            busy = false
+            busyJobs--
         }
     }
 
@@ -395,12 +447,16 @@ class ProjectController(
      * The picked folder's files by name ([FolderIndex]: every file of a name, the entries counted one by one – a single
      * big folder stops the walk too – and called off with the search).
      */
-    private suspend fun folderFiles(tree: Uri): Map<String, List<FolderIndex.Found>> {
+    /** A folder search's files, how far it got, and how many folders couldn't be read (F04). */
+    private class FolderSearch(val walk: FolderIndex.Walk, val unreadable: Int)
+
+    private suspend fun folderFiles(tree: Uri): FolderSearch {
         val cr = context.contentResolver
         val search = kotlinx.coroutines.currentCoroutineContext()
         val cols = arrayOf(android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID, android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME,
             android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE, android.provider.DocumentsContract.Document.COLUMN_SIZE)
-        return FolderIndex.build(android.provider.DocumentsContract.getTreeDocumentId(tree), alive = { search.ensureActive() }) { folder, each ->
+        var unreadable = 0
+        val walk = FolderIndex.walk(android.provider.DocumentsContract.getTreeDocumentId(tree), alive = { search.ensureActive() }) { folder, each ->
             runCatching {
                 cr.query(android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(tree, folder), cols, null, null, null)?.use { c ->
                     while (c.moveToNext()) {
@@ -409,9 +465,10 @@ class ProjectController(
                         val dir = c.getString(2) == android.provider.DocumentsContract.Document.MIME_TYPE_DIR
                         if (!each(FolderIndex.Entry(id, name, dir, if (c.isNull(3)) null else c.getLong(3)))) break
                     }
-                }
-            }
+                } ?: run { unreadable++ }
+            }.onFailure { unreadable++ }
         }
+        return FolderSearch(walk, unreadable)
     }
 
     // ------------------------------------------------------------------ import
@@ -432,7 +489,7 @@ class ProjectController(
     fun import(picked: List<Uri>, keepOrder: Boolean = false, crawSettings: CrawSettings = CrawSettings()) = scope.launch {
         // (Klipp Lab: no "busy" check – a MotionCam import hands its clips over in batches while one may still be going)
         if (picked.isEmpty()) return@launch
-        busy = true
+        busyJobs++
         val project = currentId
         val opened = mutableListOf<ImportSource>()
         val developed = mutableListOf<File>()
@@ -441,9 +498,13 @@ class ProjectController(
         var firstFailure: String? = null
         try {
             withContext(Dispatchers.IO) {
-                for (pickedUri in picked) {
+                for (pickedUri0 in picked) {
                     ensureActive()
-                    val name = displayName(pickedUri)
+                    val name = displayName(pickedUri0)
+                    // Klipp Lab: a file Android can't open because of its metadata (Blackmagic Camera's empty fields) is
+                    // opened through QtFixProvider, the original read as it is; the original's permission is kept
+                    runCatching { context.contentResolver.takePersistableUriPermission(pickedUri0, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+                    val pickedUri = se.gendut.klipp.QtFix17u.wrap(context, pickedUri0)
                     try {
                         runCatching { context.contentResolver.takePersistableUriPermission(pickedUri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
                         val craw = if (name.endsWith(".craw", ignoreCase = true)) CrawSource(pickedUri, crawSettings) else null
@@ -497,6 +558,7 @@ class ProjectController(
                             ?: i.takeIf { items.length() == opened.size } ?: continue
                         uris[id] = opened[k].uri
                         MediaProbe.forget(opened[k].uri)
+                        withContext(Dispatchers.IO) { noteSilentStreams(id, opened[k].uri) }
                         val craw = opened[k].craw
                         if (craw != null) crawSources[id] = craw else crawSources.remove(id)
                         used += k
@@ -528,6 +590,7 @@ class ProjectController(
                         val place = snap.media.associate { m -> m.id to (0 until paths.length()).firstOrNull { paths.getString(it) == m.path } }
                         added = insertAtEnd(if (keepOrder) ids.sortedBy { place[it] ?: Int.MAX_VALUE } else ids.sortedBy { names[it]?.lowercase() ?: "" })
                     }
+
                 }
                 refresh()
                 if (added > 0) state.playhead = snapshot.playhead.toFloat()
@@ -553,7 +616,7 @@ class ProjectController(
                 }
             }
             developed.filterNot { it in retained }.forEach { it.delete() }
-            busy = false
+            busyJobs--
         }
     }
 
@@ -572,7 +635,7 @@ class ProjectController(
         var output: File? = null
         var fd: ParcelFileDescriptor? = null
         var linked = false
-        busy = true
+        busyJobs++
         state.playing = false
         onMessage(Str.t(R.string.craw_developing))
         try {
@@ -614,7 +677,7 @@ class ProjectController(
                 runCatching { fd?.close() }
                 output?.delete()
             }
-            busy = false
+            busyJobs--
         }
     }
 
@@ -943,12 +1006,22 @@ class ProjectController(
         if (copied.isEmpty() || targets.isEmpty() || !what.any) return@withLock
         val ids = JSONArray().apply { targets.forEach { put(it) } }
         val topBefore = snapshot.undoIds.lastOrNull()
+        val engineTop = undoTop()
+        // (all of it or none: a refused paste after the receiving clips' effects were taken away left them without any,
+        // and the grade's part went on all the same – the alpha.14 review's R07)
+        var failed: String? = null
         if (what.engine) group(Str.t(R.string.projectcontroller_undo_paste_attributes)) {
             val fx = what.soundFx && ClipCopy.sourceOf(copied, video = false)?.clip?.afx?.isNotEmpty() == true
             fun flags(effects: Boolean, on: Boolean) = JSONObject().put("clips", ids).put("motion", on && what.motion).put("opacity", on && what.opacity)
                 .put("timeRemapping", false).put("volume", on && what.volume).put("channelVolume", false).put("panner", false).put("effects", effects)
-            if (fx) engine.tryExec("edit.removeAttributes", flags(effects = true, on = false)).onFailure { onMessage(friendly(it.message)) }
-            engine.tryExec("edit.pasteAttributes", flags(effects = fx, on = true).put("scaleTimes", true)).onFailure { onMessage(friendly(it.message)) }
+            if (fx) engine.tryExec("edit.removeAttributes", flags(effects = true, on = false)).onFailure { failed = it.message.orEmpty() }
+            if (failed == null) engine.tryExec("edit.pasteAttributes", flags(effects = fx, on = true).put("scaleTimes", true)).onFailure { failed = it.message.orEmpty() }
+        }
+        if (failed != null) {
+            rollBackTo(engineTop)
+            refresh()
+            onMessage(friendly(failed))
+            return@withLock
         }
         refresh()
         val step = snapshot.undoIds.lastOrNull()?.takeIf { it != topBefore }
@@ -1069,7 +1142,7 @@ class ProjectController(
     private suspend inline fun <T> group(label: String, on: Boolean = true, block: () -> T): T {
         if (on) engine.tryExec("klipp.beginGroup", JSONObject())
         try {
-            return block()
+            return block().also { if (on) dropSilentStreams() }
         } finally {
             if (on) withContext(NonCancellable) { engine.tryExec("klipp.endGroup", JSONObject().put("label", label)) }
         }
@@ -1291,6 +1364,34 @@ class ProjectController(
             deleteLocked(ids, ripple)?.let { onMessage(friendly(it.message)) }
             refresh()
         }
+    }
+
+    /**
+     * Klipp Lab: per media item, its sound streams Android has no decoder for (an iPhone 16's spatial audio, APAC, beside
+     * its stereo AAC). The engine places one clip per sound stream, so every edit that places the item put a clip on the
+     * next sound track that only ever played silence: [group] takes such clips off again, in the same undo step.
+     */
+    private val silentStreams = java.util.concurrent.ConcurrentHashMap<Long, Set<Int>>()
+
+    /** Reads [u]'s sound tracks for [id] (see [silentStreams]). Blocking - IO. */
+    private fun noteSilentStreams(id: Long, u: Uri) {
+        val codes = se.gendut.klipp.QtFix17u.audioCodes(context, u)
+        val bad = codes.indices.filter { codes[it].lowercase() in se.gendut.klipp.QtFix17u.UNDECODABLE }.toSet()
+        if (bad.isEmpty()) { silentStreams.remove(id); return }
+        silentStreams[id] = bad
+        se.gendut.klipp.CrashReport.note("${displayName(u)}: sound stream(s) ${bad.joinToString()} (${bad.joinToString { codes[it] }}) can't be decoded - kept off the timeline")
+    }
+
+    /** The clips of [silentStreams] on the timeline, cleared. Inside the caller's group and lock. */
+    private suspend fun dropSilentStreams() {
+        if (silentStreams.isEmpty()) return
+        val q = runCatching { engine.snapshot().sequence }.getOrNull() ?: return
+        val silent = q.audio.flatMap { t -> t.clips.filter { c -> silentStreams[c.item]?.contains(c.audioStream) == true } }
+        if (silent.isEmpty()) return
+        // (unlinked first: a clear of a linked clip takes its whole link - the picture and the sound that plays with it)
+        val linked = silent.filter { it.link != null }.map { it.id }
+        if (linked.isNotEmpty()) engine.tryExec("clip.link", JSONObject().put("clips", JSONArray().apply { linked.forEach { put(it) } }))
+        engine.tryExec("edit.clear", JSONObject().put("clips", JSONArray().apply { silent.forEach { put(it.id) } }))
     }
 
     /** [delete]'s edit, under the caller's lock: what the engine refused, or null. */
@@ -1950,6 +2051,16 @@ class ProjectController(
 
     override fun requestSave() = scheduleSave()
 
+    /**
+     * The last save failed (why), null once one succeeds: the work is in memory only until then – shown on the screen as
+     * long as it lasts, with a way to try again (the alpha.14 review's F03: said once in a message, then nothing).
+     */
+    var saveProblem by mutableStateOf<String?>(null)
+        private set
+
+    /** "Try again" after a failed save. */
+    fun retrySave() = scope.launch { save() }
+
     /** When the first change not yet saved came (elapsed ms; 0 = none): autosaves wait at most [SavePacing.MAX_WAIT_MS] after it. */
     private var firstPending = 0L
 
@@ -2026,10 +2137,11 @@ class ProjectController(
                 SaveSteps.Stop.PREVIOUS -> {
                     se.gendut.klipp.CrashReport.note("save stopped: the project file on disk couldn't be kept ($id)")
                     onMessage(Str.t(R.string.projectcontroller_save_previous_failed))
+                    saveProblem = Str.t(R.string.projectcontroller_save_previous_failed)
                 }
-                SaveSteps.Stop.PROJECT_FILE -> onMessage(Str.t(R.string.projectcontroller_save_failed, r.detail.orEmpty()))
-                SaveSteps.Stop.SIDE_FILE -> onMessage(Str.t(R.string.projectcontroller_save_media_failed, r.detail.orEmpty()))
-                null -> projectsRevision++
+                SaveSteps.Stop.PROJECT_FILE -> Str.t(R.string.projectcontroller_save_failed, r.detail.orEmpty()).let { onMessage(it); saveProblem = it }
+                SaveSteps.Stop.SIDE_FILE -> Str.t(R.string.projectcontroller_save_media_failed, r.detail.orEmpty()).let { onMessage(it); saveProblem = it }
+                null -> { projectsRevision++; saveProblem = null }
             }
             // (from the values read above: the project may be another one by the time it runs)
             thumbs.saved(r.outcome) { writeThumb(id, snap, links) }
@@ -2114,6 +2226,8 @@ class ProjectController(
 
     /** Opens the most recently saved project and relinks media to new file handles. */
     fun restore() = scope.launch {
+        // (a controller before this one may still be making its last save: read after it – R01)
+        ControllerClose.awaitPending()
         if (!projectFile.exists()) return@launch
         restoring = true
         try {
@@ -2187,6 +2301,7 @@ class ProjectController(
             fds += pfd
             uris[f.id] = f.u
             MediaProbe.forget(f.u)
+            withContext(Dispatchers.IO) { noteSilentStreams(f.id, f.u) }
             engine.tryExec("media.relink", JSONObject().put("item", f.id).put("path", FdPath.of(pfd.fd, f.name, f.mime)).put("force", true).put("relinkOthers", false))
                 .onFailure { missing++; unreachable += f.id; se.gendut.klipp.CrashReport.note("relink ${f.id}: ${it.message}") }
         }
@@ -2269,6 +2384,7 @@ class ProjectController(
         state.clipboard = null
         relinkDoubts = emptyList()
         uris.clear()
+        silentStreams.clear()
         offline.clear()
         crawSources.clear()
         fds.forEach { runCatching { it.close() } }
@@ -2304,6 +2420,8 @@ class ProjectController(
         runCatching { onProjectLeaving() }
         saveJob?.cancel()
         editLock.withLock {
+        // (what the leaving asked to finish in this project – a voice-over take stopped by the switch – is done first)
+        runLeaveWorkLocked()
         // (the open project is left only once it is saved: a failed save keeps it open, with its work)
         if (!ProjectSwitch.mayLeave(saveLocked())) { onMessage(Str.t(R.string.projectcontroller_switch_stopped)); return@launch }
         // no saving while the engine switches projects (it would write the wrong content to the wrong file)
@@ -2338,6 +2456,8 @@ class ProjectController(
         runCatching { onProjectLeaving() }
         saveJob?.cancel()
         editLock.withLock {
+        // (what the leaving asked to finish in this project – a voice-over take stopped by the switch – is done first)
+        runLeaveWorkLocked()
         // (the open project is left only once it is saved: a failed save keeps it open, with its work)
         if (!ProjectSwitch.mayLeave(saveLocked())) { onMessage(Str.t(R.string.projectcontroller_switch_stopped)); return@launch }
         val prev = currentId
@@ -2456,6 +2576,8 @@ class ProjectController(
                     writeNew(nid, c.project, o, thumbFile(id).takeIf { it.exists() }?.let { f -> runCatching { f.readBytes() }.getOrNull() })
                 }
             }, undo = { removeMade(nid) }) ?: return@launch
+            // (the copy exports as the project did – B09)
+            ExportSettings.copyOwn(context, id, nid)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -2474,7 +2596,9 @@ class ProjectController(
         val deleted = store.delete(id, mayDelete = { id != currentId }, open = { openRefs() }, isSchemaBackup = ::isSchemaBackup,
             // a thumbnail still being made from the project's last save would write its image back after the delete
             before = { thumbs.join() })
-        if (!deleted) { onMessage(Str.t(R.string.projectcontroller_open_another_first)); return@launch }
+        if (!deleted) { onMessage(Str.t(if (store.isHeld(id)) R.string.projectcontroller_delete_while_packing else R.string.projectcontroller_open_another_first)); return@launch }
+        // its own export settings go with it (B09)
+        ExportSettings.forget(context, id)
         // Klipp Lab: the MotionCam develops only this project used
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { McrawStore.clean(context, projectDir) } }
         projectsRevision++
@@ -2492,22 +2616,14 @@ class ProjectController(
      * newest are kept. They don't touch the project itself – a damaged save or a regretted change can be gone back from.
      */
     private fun keepVersion(id: String, pf: File, mf: File) {
-        val dir = versionDir(id)
-        val now = System.currentTimeMillis()
-        val newest = dir.listFiles { f -> f.name.endsWith(".fcproj") }.orEmpty().maxOfOrNull { it.name.removeSuffix(".fcproj").toLongOrNull() ?: 0L } ?: 0L
-        if (now - newest < VERSION_EVERY_MS || !pf.exists()) return
-        dir.mkdirs()
-        pf.copyTo(File(dir, "$now.fcproj"), overwrite = true)
-        if (mf.exists()) mf.copyTo(File(dir, "$now.media.json"), overwrite = true)
-        val all = dir.listFiles { f -> f.name.endsWith(".fcproj") }.orEmpty().mapNotNull { it.name.removeSuffix(".fcproj").toLongOrNull() }.sortedDescending()
-        for (old in all.drop(VERSIONS_KEPT)) { File(dir, "$old.fcproj").delete(); File(dir, "$old.media.json").delete() }
+        VersionFiles.keep(versionDir(id), pf, mf, System.currentTimeMillis(), VERSION_EVERY_MS, VERSIONS_KEPT)
     }
 
     /** The project's earlier versions, newest first. */
     fun versions(id: String): List<ProjectVersion> =
-        versionDir(id).listFiles { f -> f.name.endsWith(".fcproj") }.orEmpty().mapNotNull { f ->
-            val stamp = f.name.removeSuffix(".fcproj").toLongOrNull() ?: return@mapNotNull null
-            val meta = runCatching { JSONObject(File(f.parentFile, "$stamp.media.json").readText()).optJSONObject("meta") }.getOrNull()
+        // (only whole versions – a project file with its side file, see VersionFiles)
+        versionDir(id).let { dir -> VersionFiles.stamps(dir).map { stamp -> dir to stamp } }.map { (dir, stamp) ->
+            val meta = runCatching { JSONObject(File(dir, "$stamp.media.json").readText()).optJSONObject("meta") }.getOrNull()
             ProjectVersion(stamp, meta?.optInt("clips") ?: 0, meta?.optDouble("duration", 0.0) ?: 0.0)
         }.sortedByDescending { it.stamp }
 
@@ -2533,6 +2649,8 @@ class ProjectController(
                     writeNew(nid, project, o, thumbFile(id).takeIf { it.exists() }?.let { f -> runCatching { f.readBytes() }.getOrNull() })
                 }
             }, undo = { removeMade(nid) })
+            // (exports as the project does now: versions keep no export settings of their own – B09)
+            ExportSettings.copyOwn(context, id, nid)
             onMessage(Str.t(R.string.projectcontroller_version_restored, restoredName))
         } catch (e: CancellationException) {
             throw e
@@ -2552,6 +2670,19 @@ class ProjectController(
     /** Progress (0..1) while a project package is written or read; null otherwise. */
     var packProgress by mutableStateOf<Float?>(null)
         private set
+    /** What [packProgress] is the progress of – the operation and its project or file (F06: only "Copying… N %" was said). */
+    var packWhat by mutableStateOf<String?>(null)
+        private set
+
+    /** A package operation asked for while another runs: said, not dropped without a word (F06). */
+    private fun packBusy(): Boolean {
+        if (packProgress == null) return false
+        onMessage(Str.t(R.string.projectcontroller_pack_wait, packWhat.orEmpty()))
+        return true
+    }
+
+    /** The project [id]'s name as listed. */
+    private fun nameOfProject(id: String): String = if (id == currentId) currentName else runCatching { listProjects().firstOrNull { it.id == id }?.name }.getOrNull().orEmpty()
 
     private fun sizeOf(u: Uri): Long = runCatching {
         context.contentResolver.query(u, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else null }
@@ -2605,8 +2736,9 @@ class ProjectController(
      * the project opens anywhere – otherwise only the links to them (fine on the same phone).
      */
     fun exportProject(id: String, withMedia: Boolean, to: Uri) = scope.launch {
-        if (packProgress != null) return@launch
+        if (packBusy()) return@launch
         // (set before the save waits: a second tap meanwhile doesn't start another)
+        packWhat = Str.t(R.string.projectcontroller_pack_exporting, nameOfProject(id))
         packProgress = 0f
         // a file that was there before (the user chose to replace it) is never cut off or removed: the package is made
         // and checked beside it first, the earlier file is copied into the app, and when the new one doesn't land whole
@@ -2614,7 +2746,10 @@ class ProjectController(
         // What was there is told by its first byte, not a listed size (a provider may list none, or 0)
         // A half-written file that this export created is no use and goes (a file that was there before is left) – but
         // never a package already read back whole, also when a cancellation lands as the IO work hands back
+        // (its files and media stay while they are packed: a delete of it waits for the end – R03)
+        var held = false
         try {
+            store.hold(id); held = true
             val c = pairForCopy(id) ?: return@launch
             val w = PackagePublish.writeNew(kotlinx.coroutines.Dispatchers.IO,
                 { PackagePublish.holdsBytes(listedSize(to)) { context.contentResolver.openInputStream(to) } },
@@ -2633,7 +2768,8 @@ class ProjectController(
         } catch (e: Exception) {
             onMessage(Str.t(R.string.projectcontroller_export_project_failed, reasonOf(e)))
         } finally {
-            packProgress = null
+            if (held) store.unhold(id)
+            packProgress = null; packWhat = null
         }
     }
 
@@ -2710,7 +2846,8 @@ class ProjectController(
      * read back whole. A file [to] held before is replaced as an export replaces one ([PackagePublish]).
      */
     fun saveKept(key: String, to: Uri) = scope.launch {
-        if (packProgress != null) return@launch
+        if (packBusy()) return@launch
+        packWhat = Str.t(R.string.projectcontroller_pack_saving_kept)
         packProgress = 0f
         try {
             // (a cancellation as the work hands back, after the kept copy is gone, never removes the verified save)
@@ -2739,7 +2876,7 @@ class ProjectController(
         } catch (e: Exception) {
             onMessage(Str.t(R.string.projectcontroller_kept_save_failed, reasonOf(if (e is ReplaceFailed) e.cause else e)))
         } finally {
-            packProgress = null
+            packProgress = null; packWhat = null
             projectsRevision++
         }
     }
@@ -2768,18 +2905,23 @@ class ProjectController(
      * before the backup counts; a failed one is removed and earlier backups are never touched.
      */
     fun backupProject(id: String, name: String) = scope.launch {
-        if (packProgress != null) return@launch
+        if (packBusy()) return@launch
         val tree = Backups.folder(context) ?: return@launch
         // (set before the save waits: a second tap meanwhile doesn't start another)
+        packWhat = Str.t(R.string.projectcontroller_pack_backing_up, name)
         packProgress = 0f
         var doc: Uri? = null
         // (the backup is recorded as the project's last: from then on it is a backup, kept whatever comes after – F128:
         // a cancellation as the work came back from the IO thread deleted the file the record still named)
         val recorded = java.util.concurrent.atomic.AtomicBoolean(false)
+        // (its files and media stay while they are packed: a delete of it waits for the end – R03)
+        var held = false
         try {
+            store.hold(id); held = true
             val c = pairForCopy(id) ?: return@launch
             val now = System.currentTimeMillis()
             val file = se.gendut.klipp.ProjectPackageName.of(name, now)
+            val outer = coroutineContext[kotlinx.coroutines.Job]
             val w = withContext(kotlinx.coroutines.Dispatchers.IO) {
                 val d = try {
                     Backups.createIn(context, tree, file)
@@ -2798,6 +2940,8 @@ class ProjectController(
                     File(context.filesDir, "luts"), File(context.filesDir, "fonts"), packed = w.resourceSha))
                 Backups.record(context, id, Backups.Last(now, file, fp, complete = w.unreadable.isEmpty() && w.missingResources.isEmpty()))
                 recorded.set(true)
+                // (test build: a cancellation arriving now – the withContext then ends in CancellationException)
+                if (SaveFaults.hit(SaveFaults.At.CANCEL_AFTER_BACKUP)) outer?.cancel()
                 w
             }
             projectsRevision++
@@ -2816,7 +2960,8 @@ class ProjectController(
             if (!recorded.get()) doc?.let { d -> runCatching { android.provider.DocumentsContract.deleteDocument(context.contentResolver, d) } }
             onMessage(Str.t(R.string.projectcontroller_backup_failed, if (e is PackageTooLarge) Str.t(R.string.projectcontroller_package_too_large) else e.message.orEmpty()))
         } finally {
-            packProgress = null
+            if (held) store.unhold(id)
+            packProgress = null; packWhat = null
         }
     }
 
@@ -2832,7 +2977,7 @@ class ProjectController(
      * import removes what it made – a new project id, so nothing that was there before is touched.
      */
     fun importProject(from: Uri) = scope.launch {
-        if (packProgress != null) return@launch
+        if (packBusy()) return@launch
         // (held until the project is in place: its media folder is made long before its files; taken in the same step
         // as the check above – nothing waits in between, so no second import or export starts meanwhile)
         val nid = store.reserve()
@@ -2849,6 +2994,7 @@ class ProjectController(
         var imported: String? = null
         // the package's export settings: the project's own once it is in place
         var export: ExportSettings? = null
+        packWhat = Str.t(R.string.projectcontroller_pack_importing, displayName(from))
         packProgress = 0f
         try {
             val name = withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -2929,7 +3075,7 @@ class ProjectController(
         } finally {
             runCatching { resDir.deleteRecursively() }
             store.release(nid)
-            packProgress = null
+            packProgress = null; packWhat = null
         }
     }
 
@@ -2945,10 +3091,15 @@ class ProjectController(
         val q0 = snapshot.sequence
         // (the clips' sizes for the refit, read before anything is changed)
         val sizes = if (old != null && fill != null) sizesFor(before) else emptyMap()
+        // (whether the engine took the change: only then is it confirmed and the clips refitted – a refused change was
+        // said, then overwritten by "now W×H at F fps" with the values asked for; the alpha.14 review's B11)
+        var ok = false
         if (q0 == null) engine.tryExec("file.newSequence", newSeqParams().put("width", width).put("height", height).put("fps", fps).apply { sampleRate?.let { put("sampleRate", it) } })
+            .onFailure { onMessage(Str.t(R.string.projectcontroller_change_failed, friendly(it.message))) }.onSuccess { ok = true }
         else group(Str.t(R.string.projectcontroller_undo_sequence_settings)) {
             engine.tryExec("sequence.settings", p).onFailure { onMessage(Str.t(R.string.projectcontroller_change_failed, friendly(it.message))) }
                 .onSuccess {
+                    ok = true
                     // positions follow the new frame (the center stays the center) – see FormatChange
                     for (m in FormatChange.moves(q0, width, height)) {
                         if (m.keys.isEmpty()) engine.tryExec("effects.setParam", JSONObject().put("clip", m.clip).put("effect", "motion")
@@ -2961,8 +3112,15 @@ class ProjectController(
                 }
         }
         refresh()
+        if (!ok) {
+            // (the project's Fill / Fit, set with the change, goes back with it)
+            if (fitWas != null && fill != null && fitWas != fill) { ProjectFit.fill = fitWas; requestSave() }
+            return@withLock
+        }
         if (fill != null && fitWas != null) fitStep(top, fitWas, fill)
-        onMessage(Str.t(R.string.projectcontroller_sequence_now, width, height, "%.3f".format(fps).trimEnd('0').trimEnd(',', '.')))
+        // (what the sequence is now, as the engine has it)
+        val q = snapshot.sequence
+        onMessage(Str.t(R.string.projectcontroller_sequence_now, q?.width ?: width, q?.height ?: height, "%.3f".format(snapshot.fps).trimEnd('0').trimEnd(',', '.')))
     } }
 
     /**
@@ -3506,7 +3664,21 @@ class ProjectController(
         err?.let { Result.failure(IllegalStateException(Str.t(R.string.projectcontroller_fade_failed, it))) } ?: Result.success(n)
     }
 
+    /**
+     * The mix's loudness before the master fader and the normalization (LUFS, true peak, LRA): measured through the
+     * continuous mix – what plays and exports (the alpha.14 review's R04: the engine's own export was measured, another
+     * render with its own decoding and effect chains) – off the engine's queue, cancellable. A project the old path plays
+     * is measured the old way. A result for a project switched away from meanwhile is no result.
+     */
     suspend fun measureLoudness(): Result<Triple<Double, Double, Double>> {
+        val epoch = projectEpoch
+        val r = measureMix(1f, 0f).let { m -> if (m.exceptionOrNull() is MixNotContinuous) measureByEngine() else m }
+        if (projectEpoch != epoch) return Result.failure(IllegalStateException(Str.t(R.string.projectcontroller_measure_elsewhere)))
+        return r
+    }
+
+    /** The engine's own export measured (the old path's projects). */
+    private suspend fun measureByEngine(): Result<Triple<Double, Double, Double>> {
         if (snapshot.sequence?.audio?.any { it.clips.isNotEmpty() } != true) return Result.failure(IllegalStateException(Str.t(R.string.projectcontroller_no_audio)))
         val wav = File(context.cacheDir, "loudness_${System.currentTimeMillis()}.wav")
         return try {
@@ -3521,6 +3693,61 @@ class ProjectController(
             Result.failure(e)
         } finally {
             wav.delete()
+        }
+    }
+
+    /**
+     * The loudness (LUFS, true peak, LRA) of the mix as it plays and exports: rendered through the continuous mix at
+     * master gain [master] with the normalization's raise past the peaks [boostDb] and its limiter, as the export renders
+     * it (after what the export waits for). [MixNotContinuous] for a project the old path plays.
+     */
+    suspend fun measureMix(master: Float, boostDb: Float): Result<Triple<Double, Double, Double>> {
+        val s = snapshot
+        if (s.sequence?.audio?.any { it.clips.isNotEmpty() } != true) return Result.failure(IllegalStateException(Str.t(R.string.projectcontroller_no_audio)))
+        val uriOf = frozenUris()
+        val rate = s.sequence?.sampleRate?.takeIf { it > 0 } ?: 48000
+        return try {
+            runCatching { Reversals.await(context, s, uriOf) }
+            runCatching { AudioStreams.await(context, s, uriOf, master) }
+            runCatching { AudioRenders.await(context, s, uriOf) }
+            runCatching { FrameSnap.await(context, s, uriOf) }
+            var why = ""
+            val mix = se.gendut.klipp.engine.mix.ContinuousExport.render(context, s, uriOf, master, rate, note = { why = it; se.gendut.klipp.CrashReport.note(it) }, boostDb = boostDb)
+                ?: return Result.failure(MixNotContinuous(why))
+            try {
+                val f = mix.file ?: return Result.failure(IllegalStateException(Str.t(R.string.projectcontroller_mix_silent)))
+                val o = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { JSONObject(Engine.nativeMeasureWav(f.absolutePath)) }
+                if (o.has("error")) Result.failure(IllegalStateException(o.optString("error")))
+                else {
+                    val l = o.optDouble("lufs")
+                    if (l.isNaN() || l < -70) Result.failure(IllegalStateException(Str.t(R.string.projectcontroller_mix_silent)))
+                    else Result.success(Triple(l, o.optDouble("truePeak"), o.optDouble("lra")))
+                }
+            } finally {
+                se.gendut.klipp.engine.mix.ContinuousExport.discard(mix)
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /** The project is played and exported the old way (the continuous mix can't: [why]) – the mix can't be measured as it plays. */
+    class MixNotContinuous(why: String) : IllegalStateException(why)
+
+    /**
+     * Voice-over takes no project has – the app stopped between a recording and its placing (F07): found again, oldest
+     * first. None when a project couldn't be read (a take it may hold isn't offered as left), nor one made in the last
+     * minute (a recording or placing under way).
+     */
+    suspend fun leftTakes(): List<File> {
+        val inv = mediaInUse()
+        if (!inv.complete) return emptyList()
+        val now = System.currentTimeMillis()
+        return withContext(Dispatchers.IO) {
+            File(context.filesDir, "voiceover").listFiles { f -> f.name.endsWith(".m4a") && f.length() > 0 && now - f.lastModified() > 60_000 }.orEmpty()
+                .filter { !inv.mayUse(Uri.fromFile(it).toString()) }.sortedBy { it.lastModified() }
         }
     }
 
@@ -3540,7 +3767,10 @@ class ProjectController(
     }
 
     private fun placeAudio(file: File, atSec: Double, track: Int, name: String, undo: String, placed: (Int) -> String, failed: (String) -> String) =
-        scope.launch { editLock.withLock {
+        scope.launch { editLock.withLock { placeAudioLocked(file, atSec, track, name, undo, placed, failed) } }
+
+    /** [placeAudio]'s work; the caller holds [editLock]. */
+    private suspend fun placeAudioLocked(file: File, atSec: Double, track: Int, name: String, undo: String, placed: (Int) -> String, failed: (String) -> String) {
         // a placement the engine refuses takes its import back: an orphan media item and an undo step of the import
         // alone stayed behind, with the file held open (the file itself is never deleted – a voice-over's is the take)
         val top = undoTop()
@@ -3576,7 +3806,27 @@ class ProjectController(
             refresh()
             if (!e.message.isNullOrEmpty() || e !is IllegalStateException) onMessage(failed(e.message.orEmpty()))
         }
-    } }
+    }
+
+    /**
+     * A voice-over take stopped because the project is being left (the alpha.14 review's R05): placed in the project it
+     * was recorded in, under the lock, before its last save – the switch's own lock came first, and a placement queued
+     * for the lock landed in the next project.
+     */
+    fun placeRecordingBeforeLeaving(file: File, atSec: Double, track: Int, name: String) = beforeLeaving {
+        placeAudioLocked(file, atSec, track, name, Str.t(R.string.projectcontroller_undo_voiceover),
+            { Str.t(R.string.projectcontroller_voiceover_placed, it + 1) }, { Str.t(R.string.projectcontroller_voiceover_failed, it) })
+    }
+
+    /** Work for the project being left, run in it under the lock just before its last save ([runLeaveWorkLocked]). */
+    private val leaveWork = java.util.concurrent.ConcurrentLinkedQueue<suspend () -> Unit>()
+
+    private fun beforeLeaving(work: suspend () -> Unit) { leaveWork += work }
+
+    /** The work queued for the project being left ([beforeLeaving]); the caller holds [editLock]. */
+    private suspend fun runLeaveWorkLocked() {
+        while (true) { val w = leaveWork.poll() ?: break; runCatching { w() } }
+    }
 
     // ------------------------------------------------------------------ properties, titles, fades, captions
 
@@ -4431,7 +4681,7 @@ class ProjectController(
 
     override fun exportCaptionsSrt(track: Long) {
         val seq = snapshot.sequence ?: return onMessage(Str.t(R.string.projectcontroller_captions_srt_none))
-        val captions = seq.captions
+        val captions = se.gendut.klipp.CaptionSrt.exportable(seq.captions, seq.hiddenCaptions)
         val n = se.gendut.klipp.CaptionSrt.count(captions, track)
         if (n == 0) return onMessage(Str.t(R.string.projectcontroller_captions_srt_none))
         val text = se.gendut.klipp.CaptionSrt.of(captions, track)
@@ -4439,18 +4689,45 @@ class ProjectController(
         val base = listOf(currentName.ifBlank { defaultName() }, trackName).filter { it.isNotBlank() }.joinToString(" – ")
         val name = base.replace(Regex("[\\/:*?\"<>|]"), "_").take(100).ifBlank { "captions" } + ".srt"
         val saver = captionSaver ?: return onMessage(Str.t(R.string.projectcontroller_picker_not_ready))
-        saver(name) { uri ->
-            if (uri == null) return@saver
-            scope.launch {
-                try {
-                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        context.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(text.toByteArray(Charsets.UTF_8)) }
-                    }
-                    onMessage(Str.p(R.plurals.projectcontroller_captions_srt_saved, n, n))
-                } catch (e: Exception) {
-                    onMessage(Str.t(R.string.projectcontroller_captions_srt_failed, e.message.orEmpty()))
+        // (kept on disk while the user picks the place: the app can be closed and made again meanwhile, and a callback
+        // in memory was gone – the file picked stayed empty, nothing said (the alpha.14 review's B10))
+        runCatching { pendingSrt.writeText(JSONObject().put("text", text).put("n", n).toString()) }
+            .onFailure { return onMessage(Str.t(R.string.projectcontroller_captions_srt_failed, it.message.orEmpty())) }
+        saver(name)
+    }
+
+    /** The SRT waiting for its place ([exportCaptionsSrt] → [srtPicked]). */
+    private val pendingSrt get() = File(context.filesDir, "pending_srt.json")
+
+    /**
+     * The place picked for the waiting SRT ([uri], null: none): written there whole – read back for its length – or the
+     * document just made for it removed, and said (R08: a write that failed left an empty or half file).
+     */
+    fun srtPicked(uri: Uri?) = scope.launch {
+        val f = pendingSrt
+        if (!f.exists()) return@launch
+        try {
+            if (uri == null) return@launch
+            val o = runCatching { JSONObject(f.readText()) }.getOrNull() ?: return@launch
+            val bytes = o.optString("text").toByteArray(Charsets.UTF_8)
+            val n = o.optInt("n")
+            try {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(bytes) }
+                    val len = runCatching { context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } }.getOrNull() ?: -1L
+                    // (a provider that can't tell the length (-1) is taken at its word)
+                    check(len < 0 || len == bytes.size.toLong()) { "the file is $len bytes, not ${bytes.size}" }
                 }
+                onMessage(Str.p(R.plurals.projectcontroller_captions_srt_saved, n, n))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // (the document is the one the picker just made for this file: nothing else is in it)
+                runCatching { android.provider.DocumentsContract.deleteDocument(context.contentResolver, uri) }
+                onMessage(Str.t(R.string.projectcontroller_captions_srt_failed, e.message.orEmpty()))
             }
+        } finally {
+            f.delete()
         }
     }
 
@@ -4673,14 +4950,15 @@ class ProjectController(
         if (McrawStore.has === mcrawHas) McrawStore.has = null
         if (McrawStore.remove === mcrawRemove) McrawStore.remove = null
         if (McrawStore.kick === mcrawKick) McrawStore.kick = null
-        // a pending save happens now (a couple of seconds at most), before the engine is released
-        if (saveJob?.isActive == true) {
-            saveJob?.cancel()
-            runCatching { kotlinx.coroutines.runBlocking { kotlinx.coroutines.withTimeoutOrNull(2000) { save() } } }
-        }
-        engine.close()
-        fds.forEach { runCatching { it.close() } }
-        fds.clear()
+        // a pending save happens before the engine is released – now when the edit lock is free, else once the edit
+        // holding it lets go (never waited for here, on the main thread: R01, see ControllerClose)
+        val pending = saveJob?.isActive == true
+        saveJob?.cancel()
+        ControllerClose.close(editLock, if (pending) ({ saveLocked(); Unit }) else null, {
+            engine.close()
+            fds.forEach { runCatching { it.close() } }
+            fds.clear()
+        })
     }
 }
 

@@ -433,6 +433,13 @@ fun SettingsScreen(onClose: () -> Unit, onCenterDefault: (Boolean) -> Unit = {},
             )
                 }
                 6 -> PanelCard(Modifier.padding(top = 8.dp)) {
+            // Klipp Lab: the guide for newcomers (docs/GUIDE.md on GitHub) - what to do with each kind of file, step by step
+            SectionLabel(stringResource(R.string.settings17u_guide))
+            Text(stringResource(R.string.settings17u_guide_hint), color = K.OnSurfaceVar, fontSize = 12.sp, lineHeight = 16.sp,
+                modifier = Modifier.padding(horizontal = 16.dp))
+            PillButton(stringResource(R.string.settings17u_guide_open), {
+                runCatching { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(GUIDE_17U))) }
+            }, Modifier.padding(horizontal = 16.dp, vertical = 10.dp).testTag("set:guide17u"))
             // every gesture, and the button that does the same where there is one: nothing needs more than one finger
             SectionLabel(stringResource(R.string.settings_help_gestures))
             for ((key, text) in TIPS) {
@@ -569,6 +576,8 @@ private fun StorageSummary(ctx: android.content.Context) {
             color = K.OnSurface, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
         Text(stringResource(R.string.settings_storage_parts, gb(u.proxies), gb(u.cache), gb(u.renders), gb(u.other)),
             color = K.OnSurfaceVar, fontSize = 12.sp)
+        // (the user's own – projects and their media, voice-overs, speech, LUTs, fonts: counted, never cleared – B13)
+        Text(stringResource(R.string.settings_storage_kept, gb(u.kept)), color = K.OnSurfaceVar, fontSize = 12.sp, modifier = Modifier.testTag("set:storageKept"))
         if (u.free < LOW_SPACE) Text(stringResource(R.string.settings_storage_low), color = K.Error, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
     }
     // the warning's limit: said when a project is opened
@@ -616,3 +625,6 @@ private fun McrawStorageRow(ctx: android.content.Context) {
         containerColor = K.SurfaceHigh,
     )
 }
+
+/** Klipp Lab: the guide for newcomers, on the fork's public branch. */
+const val GUIDE_17U = "https://github.com/utalpt/klipp/blob/xiaomi-17u/docs/GUIDE.md"

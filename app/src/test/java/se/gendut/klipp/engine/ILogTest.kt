@@ -60,6 +60,13 @@ class ILogTest {
     @Test fun motionCamLogC3() = assertEquals(OpenDrt.Input.LOGC3, CameraLog.motionCam("261201_191151_VIDEO_24mm_LOGC3_ARRI-WG3.mov", mc))
     @Test fun motionCamDi() = assertEquals(OpenDrt.Input.DI, CameraLog.motionCam("261201_191151_VIDEO_24mm_DAVINCI_DAVINCI-WG.mov", mc))
     @Test fun motionCamAces() = assertEquals(OpenDrt.Input.ACESCCT, CameraLog.motionCam("261201_191151_VIDEO_24mm_ACES CCT_ACES-AP1.mov", mc))
+    @Test fun motionCamPairNamed() {
+        assertEquals("BT.709 / DAVINCI-WG", CameraLog.motionCamUnknown("261201_191151_VIDEO_24mm_BT.709_DAVINCI-WG.mov", mc))
+        assertEquals("SONY S-LOG3 / REC2020", CameraLog.motionCamUnknown("261201_191151_VIDEO_24mm_SONY S-LOG3_REC2020.mov", mc))
+        assertEquals(null, CameraLog.motionCamUnknown("261201_191151_VIDEO_24mm_LOGC3_ARRI-WG3.mov", mc))
+        assertEquals(null, CameraLog.motionCamUnknown("261201_191151_VIDEO_24mm_BT.709_DAVINCI-WG.mov", emptyMap()))
+        assertEquals(null, CameraLog.motionCamUnknown("VID_20261208_111534.mp4", mc))
+    }
     @Test fun motionCamSlog3() = assertEquals(OpenDrt.Input.SLOG3, CameraLog.motionCam("261204_110008_VIDEO_24mm_SONY S-LOG3_S-GAMUT3C.mov", mc))
     @Test fun motionCamOtherMake() = assertEquals(null, CameraLog.motionCam("x_LOGC3_ARRI-WG3.mov", mapOf("com.apple.quicktime.make" to "Apple")))
     @Test fun motionCamUnknownPair() = assertEquals(null, CameraLog.motionCam("x_CANON LOG 3_CANON-CINEMA.mov", mc))

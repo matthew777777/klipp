@@ -356,12 +356,12 @@ private fun KlippAppContent(
     // (the test build's bridge sets the timeline look's LUT as the Look panel does)
     if (BuildConfig.TEST_HOOKS) LaunchedEffect(grade) { McpBridge.timelineLook = grade }
     LaunchedEffect(controller) { controller?.captionPicker = { captionPicker.launch(arrayOf("application/x-subrip", "text/vtt", "text/*", "application/octet-stream", "*/*")) } }
-    // (a caption track saved as .srt: the place the user picks, handed to the one who asked)
-    val srtDone = remember { arrayOfNulls<(android.net.Uri?) -> Unit>(1) }
+    // (a caption track saved as .srt: the place the user picks goes to the controller, which keeps the file waiting on
+    // disk – also when the app was made again while the picker was open, B10)
     val srtSaver = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/x-subrip")) { uri ->
-        srtDone[0]?.invoke(uri); srtDone[0] = null
+        controller?.srtPicked(uri)
     }
-    LaunchedEffect(controller) { controller?.captionSaver = { name, done -> srtDone[0] = done; srtSaver.launch(name) } }
+    LaunchedEffect(controller) { controller?.captionSaver = { name -> srtSaver.launch(name) } }
     // nothing selected: properties close; a clip is selected: the caption is deselected (one selection at a time)
     LaunchedEffect(state.selected) { if (state.selected == null) state.inspecting = false else state.selectedCaption = null }
     LaunchedEffect(state.selectedCaption) { if (state.selectedCaption == null) state.editingCaption = false }
@@ -436,6 +436,7 @@ private fun KlippAppContent(
         val proRes = c.proResWaiting()
         val look = lookOf(grade)
         val master = mixMaster(mix)
+        val boost = mix.normBoostDb
         val grades = HashMap(gs.grades)
         // the matte, the transitions' blur and what titles follow, as they are now: the export is built later and reads
         // them for every frame, perhaps with another project open (see CompositionBuilder.buildFull)
@@ -466,7 +467,7 @@ private fun KlippAppContent(
         se.gendut.klipp.engine.ExportJobs.start(context, name) { ctx, onProgress ->
             if (proRes.isNotEmpty()) try { se.gendut.klipp.engine.ProRes.await(ctx, proRes) }
                 catch (e: kotlin.coroutines.cancellation.CancellationException) { throw e } catch (e: Exception) { return@start Result.failure(e) }
-            se.gendut.klipp.engine.Exporter.export(ctx, snap, uris, name, look, master, grades, st, side, onProgress)
+            se.gendut.klipp.engine.Exporter.export(ctx, snap, uris, name, look, master, grades, st, side, boost, onProgress)
         }
     }
     // while an export runs the preview lets go of its decoders (a screen that comes back during one too); after it,
@@ -578,10 +579,12 @@ private fun KlippAppContent(
     val recorder = remember(context) { VoiceOverRecorder(context) }
     androidx.compose.runtime.DisposableEffect(recorder) { onDispose { recorder.stopQuietly() } }
     var voiceStart by remember { mutableStateOf(0.0) }
+    // the countdown and start, cancellable (Stop during the countdown, the sheet closed, the project left – R05)
+    val voiceJob = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
     fun startVoice() {
         if (controller == null || playback == null || voice.phase != 0) return
         voice.phase = 3 // immediately, so a double tap doesn't start two recordings
-        scope.launch {
+        voiceJob[0] = scope.launch {
             state.playing = false
             voiceStart = state.playhead.toDouble()
             for (n in 3 downTo 1) { voice.phase = n; haptics.tick(); kotlinx.coroutines.delay(700) }
@@ -593,14 +596,21 @@ private fun KlippAppContent(
             state.playing = true
         }
     }
-    fun stopVoice() {
+    /**
+     * Stops the voice-over: during the countdown it is called off (nothing recorded); while recording the take is placed –
+     * [leaving]: the project is being left, and the take goes into it before the switch (not into the next one).
+     */
+    fun stopVoice(leaving: Boolean = false) {
+        if (voice.phase in 1..3) { voiceJob[0]?.cancel(); voiceJob[0] = null; voice.phase = 0; return }
         if (voice.phase != -1) return
         state.playing = false
         playback?.recordingMute = false
         voice.phase = 0
         val f = recorder.stop()
         if (f == null) { toaster.show(Str.t(R.string.app_nothing_recorded)); return }
-        controller?.placeRecording(f, voiceStart, voice.track, Str.t(R.string.app_voiceover_name, java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date())))
+        val name = Str.t(R.string.app_voiceover_name, java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date()))
+        if (leaving) controller?.placeRecordingBeforeLeaving(f, voiceStart, voice.track, name)
+        else controller?.placeRecording(f, voiceStart, voice.track, name)
     }
     val micPermission = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) startVoice() else toaster.show(Str.t(R.string.app_mic_permission))
@@ -612,9 +622,34 @@ private fun KlippAppContent(
             else micPermission.launch(android.Manifest.permission.RECORD_AUDIO)
         }
         voice.onStop = { stopVoice() }
+        voice.locked = { i -> controller?.snapshot?.sequence?.audio?.getOrNull(i)?.locked == true }
+        voice.findLeft = { controller?.leftTakes().orEmpty() }
+        voice.placeLeft = { f ->
+            controller?.placeRecording(f, state.playhead.toDouble(), voice.track,
+                Str.t(R.string.app_voiceover_name, java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(f.lastModified()))))
+        }
+        voice.dropLeft = { f -> f.delete() }
+        voice.notice = { i ->
+            val t = controller?.snapshot?.sequence?.audio?.getOrNull(i)
+            when {
+                t == null -> null
+                t.locked -> Str.t(R.string.app_voice_track_locked, i + 1)
+                // (the magnetic timeline puts a take below the storyline where it is free: nothing is put over)
+                !state.magnetic && t.clips.any { it.end > state.playhead + 0.01 } -> Str.t(R.string.app_voice_over_sound, i + 1)
+                else -> null
+            }
+        }
     }
     // recording stops if playback stops (end of the timeline, pause)
     LaunchedEffect(state.playing) { if (!state.playing && voice.phase == -1) stopVoice() }
+    // the app goes to the background (home, the screen locked, a call): a countdown is called off and a recording stops
+    // with its take placed – it went on with the app unseen, its microphone cut off by the system (R05)
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    androidx.compose.runtime.DisposableEffect(lifecycle) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, e -> if (e == androidx.lifecycle.Lifecycle.Event.ON_STOP && voice.phase != 0) stopVoice() }
+        lifecycle.addObserver(obs)
+        onDispose { lifecycle.removeObserver(obs) }
+    }
     val audioTools = remember(controller) {
         controller?.let { c ->
             // (F68: a track's dragged effect values being saved – named as the live controls name them)
@@ -625,6 +660,8 @@ private fun KlippAppContent(
                 toggleKf = { i, at, db -> c.toggleTrackKeyframe(i, at, db) },
                 clearKf = { i -> c.clearTrackKeyframes(i) },
                 measure = { c.measureLoudness() },
+                measureMix = { master, boost -> c.measureMix(master, boost) },
+                audioKey = { c.projectEpoch to c.snapshot.sequence?.audio },
                 voiceOver = voice,
                 duck = { t, db -> c.autoDuck(t, db) },
                 unduck = { t -> c.removeDucking(t) },
@@ -857,7 +894,7 @@ private fun KlippAppContent(
             }
         }
         // (another project is about to be opened: the analyses running for this one stop – see leaveProjectAnalyses)
-        controller.onProjectLeaving = { leaveProjectAnalyses(); playback?.mixPreview?.leave() }
+        controller.onProjectLeaving = { leaveProjectAnalyses(); playback?.mixPreview?.leave(); stopVoice(leaving = true) }
         controller.onExtraRestore = { o ->
             gs.load(o.optJSONObject("grades"))
             state.magSide = MagSide.fromJson(o.optJSONObject("magnetic"))
@@ -876,6 +913,7 @@ private fun KlippAppContent(
             playback?.grades = HashMap(gs.grades)
             playback?.look = lookFromJson(o)
             playback?.master = masterFromJson(o)
+            playback?.masterBoostDb = boostFromJson(o)
             // (loading is not a change: the loaded look becomes the baseline for undo)
             scope.launch { gradeFromJson(o, grade, mix); lookMark[0] = LookValues.of(grade); masterMark[0] = MasterValues.of(mix) }
             if (!o.optBoolean("linkedSelection", true)) controller.setLinkedSelection(false)
@@ -910,8 +948,8 @@ private fun KlippAppContent(
         state.onLevelSaving = { clip, db -> playback?.mixPreview?.levelSaving(clip, db) }
         // the master (fader and normalization) lives in the app, not the engine: to playback and saved – and an undo step
         // of its own, in the same history as the timeline (it used to be left out: undo took the latest cut instead)
-        fun applyMaster() { playback?.master = mixMaster(mix); playback?.refresh(state.playhead.toDouble()); controller.requestSave() }
-        fun restoreMaster(v: MasterValues) { masterMark[0] = v; mix.normDb = v.norm; scope.launch { mix.gains[AudioMix.MASTER].snapTo(v.fader); applyMaster() } }
+        fun applyMaster() { playback?.master = mixMaster(mix); playback?.masterBoostDb = mix.normBoostDb; playback?.refresh(state.playhead.toDouble()); controller.requestSave() }
+        fun restoreMaster(v: MasterValues) { masterMark[0] = v; mix.normDb = v.norm; mix.normBoostDb = v.boost; scope.launch { mix.gains[AudioMix.MASTER].snapTo(v.fader); applyMaster() } }
         masterMark[0] = MasterValues.of(mix)
         mix.onCommit = { i ->
             if (i == AudioMix.MASTER) {
@@ -1590,8 +1628,29 @@ private fun KlippAppContent(
                     .testTag("mcraw:progress"))
         }
         Help17uHost() // Klipp Lab: long-press help
+        // a save that failed: the work is in memory only – said for as long as it lasts, with Try again (F03)
+        controller?.saveProblem?.let { why ->
+            SaveProblemBanner(why, Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.safeDrawing).padding(bottom = 96.dp, start = 12.dp, end = 12.dp)) {
+                controller.retrySave()
+            }
+        }
         MessageHost(Modifier.align(Alignment.TopCenter).windowInsetsPadding(WindowInsets.safeDrawing).padding(top = 70.dp), toaster = toaster, layer = 0)
     }
+    }
+}
+
+/** Unsaved work ([why] the last save failed), with Try again – shown until a save succeeds. */
+@Composable
+internal fun SaveProblemBanner(why: String, modifier: Modifier = Modifier, onRetry: () -> Unit) {
+    Row(
+        modifier.clip(RoundedCornerShape(14.dp)).background(K.SurfaceHighest).border(1.dp, K.Error, RoundedCornerShape(14.dp)).padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp).testTag("saveProblem"),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(stringResource(R.string.app_unsaved_changes), color = K.Error, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            Text(why, color = K.OnSurface, fontSize = 12.sp, maxLines = 2)
+        }
+        FlatTextButton(onClick = onRetry, modifier = Modifier.testTag("saveProblem:retry")) { Text(stringResource(R.string.realmode_mix_retry), color = K.OnSurface) }
     }
 }
 
@@ -1769,10 +1828,10 @@ private fun MonitorHandle(onDrag: (Float) -> Unit, onEnd: () -> Unit, onReset: (
 }
 
 
-/** The master fader (0..1, where it is going) and the normalization (dB) as values (for the undo history). */
-data class MasterValues(val fader: Float, val norm: Float) {
+/** The master fader (0..1, where it is going) and the normalization (dB, and its raise past the peaks with the limiter) as values (for the undo history). */
+data class MasterValues(val fader: Float, val norm: Float, val boost: Float = 0f) {
     companion object {
-        fun of(m: AudioMix) = MasterValues(m.gains[AudioMix.MASTER].targetValue, m.normDb)
+        fun of(m: AudioMix) = MasterValues(m.gains[AudioMix.MASTER].targetValue, m.normDb, m.normBoostDb)
     }
 }
 
@@ -1844,6 +1903,7 @@ fun gradeToJson(g: ColorGrade, m: AudioMix): org.json.JSONObject = org.json.JSON
     .put("temp", g.temp.value.toDouble()).put("tint", g.tint.value.toDouble()).put("sat", g.sat.value.toDouble())
     .put("lut", g.lutName ?: org.json.JSONObject.NULL).put("lutMix", g.lutMix.value.toDouble()).put("tetra", g.tetra)
     .put("master", m.gains[AudioMix.MASTER].targetValue.toDouble()).put("norm", m.normDb.toDouble())
+    .put("normBoost", m.normBoostDb.toDouble()).put("normTarget", m.normTarget.toDouble())
 
 suspend fun gradeFromJson(o: org.json.JSONObject, g: ColorGrade, m: AudioMix) {
     g.exposure.snapTo(o.optDouble("exposure", 0.0).toFloat()); g.contrast.snapTo(o.optDouble("contrast", 0.0).toFloat())
@@ -1855,10 +1915,18 @@ suspend fun gradeFromJson(o: org.json.JSONObject, g: ColorGrade, m: AudioMix) {
     g.lutMix.snapTo(o.optDouble("lutMix", 1.0).toFloat()); g.tetra = o.optBoolean("tetra", true)
     m.gains[AudioMix.MASTER].snapTo(o.optDouble("master", 0.75).toFloat())
     m.normDb = o.optDouble("norm", 0.0).toFloat().let { if (it.isNaN()) 0f else it }
+    m.normBoostDb = boostFromJson(o)
+    m.normTarget = o.optDouble("normTarget", -14.0).toFloat().let { if (it.isNaN() || it > 0f || it < -40f) -14f else it }
 }
 
+/** The normalization's raise past the peaks (dB, with the mix's limiter) as saved; 0 when none (or not a number). */
+fun boostFromJson(o: org.json.JSONObject): Float = o.optDouble("normBoost", 0.0).toFloat().let { if (it.isNaN()) 0f else it.coerceIn(0f, 30f) }
+
 /** Master: the fader's gain (where it is going – it springs after the finger) × the normalization (dB, from the loudness measurement). */
-fun mixMaster(m: AudioMix): Float = masterOf(m.gains[AudioMix.MASTER].targetValue) * Math.pow(10.0, m.normDb / 20.0).toFloat()
+fun mixMaster(m: AudioMix): Float = mixMaster(m, m.normDb)
+
+/** The master with the normalization [norm] (dB) in place of the mix's own (a normalization being worked out). */
+fun mixMaster(m: AudioMix, norm: Float): Float = masterOf(m.gains[AudioMix.MASTER].targetValue) * Math.pow(10.0, norm / 20.0).toFloat()
 private fun masterOf(v: Float): Float = if (v < 0.001f) 0f else (v / 0.75f).let { it * it }.coerceIn(0f, 4f)
 
 /** The same look and master that [gradeFromJson] + [lookOf] give – directly, so the first playback is built with them. */
@@ -1997,6 +2065,7 @@ private fun controllerProjects(c: se.gendut.klipp.engine.ProjectController) = ob
     override fun export(id: String, withMedia: Boolean, to: android.net.Uri) { c.exportProject(id, withMedia, to) }
     override fun import(from: android.net.Uri) { c.importProject(from) }
     override val progress: Float? get() = c.packProgress
+    override val progressWhat: String? get() = c.packWhat
     override fun versions(id: String) = c.versions(id).map { it.stamp to it.clips }
     override fun restoreVersion(id: String, stamp: Long) { c.restoreVersion(id, stamp) }
     override fun backupFolder() = c.backupFolderName()

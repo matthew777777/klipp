@@ -123,13 +123,27 @@ object CompositionBuilder {
     }
 
     /**
-     * Mono sound out as stereo (the one channel at full level on both sides, as in the engine's mixer); other channel
-     * counts pass unchanged. Last on every audio item: Media3's mix takes the format of the input it meets first, so a
+     * Mono sound out as stereo (the one channel at full level on both sides, as in the engine's mixer); stereo passes,
+     * more channels are folded down ([Downmix]). Last on every audio item: Media3's mix takes the format of the input it meets first, so a
      * mono clip first would otherwise make the whole mix – preview and export – mono.
      */
+    /**
+     * A stream of more than two channels (a film's 5.1, played whole) folded down to stereo ([Downmix]); mono and stereo
+     * pass. First on an audio item: the clip's and the track's effects and Media3's mix take mono and stereo only – six
+     * channels made the player fail ("Unhandled input format"), and the whole preview on this path went silent.
+     */
+    fun stereoDownmix(): androidx.media3.common.audio.AudioProcessor = androidx.media3.common.audio.ChannelMixingAudioProcessor().apply {
+        putChannelMixingMatrix(androidx.media3.common.audio.ChannelMixingMatrix.createForConstantGain(1, 1))
+        putChannelMixingMatrix(androidx.media3.common.audio.ChannelMixingMatrix.createForConstantGain(2, 2))
+        for (n in 3..AudioChannels.MAX_INPUT) putChannelMixingMatrix(androidx.media3.common.audio.ChannelMixingMatrix(n, 2, Downmix.matrix(n)))
+    }
+
     fun stereoUpmix(): androidx.media3.common.audio.AudioProcessor = androidx.media3.common.audio.ChannelMixingAudioProcessor().apply {
         putChannelMixingMatrix(androidx.media3.common.audio.ChannelMixingMatrix.createForConstantGain(1, 2))
-        for (n in 2..8) putChannelMixingMatrix(androidx.media3.common.audio.ChannelMixingMatrix(n, n, FloatArray(n * n) { if (it % (n + 1) == 0) 1f else 0f }))
+        putChannelMixingMatrix(androidx.media3.common.audio.ChannelMixingMatrix.createForConstantGain(2, 2))
+        // more channels (a whole 5.1 stream): folded down to stereo – Media3's mix takes mono and stereo only, and six
+        // channels made the whole preview on this path fail and go silent
+        for (n in 3..AudioChannels.MAX_INPUT) putChannelMixingMatrix(androidx.media3.common.audio.ChannelMixingMatrix(n, 2, Downmix.matrix(n)))
     }
 
     fun constantSpeed(speed: Float) = object : androidx.media3.common.audio.SpeedProvider {
@@ -182,7 +196,8 @@ object CompositionBuilder {
                 EditedMediaItem.Builder(clipped(uri, p.srcIn, p.dur, p.speed))
                     .setDurationUs(mediaUs(mediaDur(p.item), p.srcIn, p.dur, p.speed))
                     .setRemoveVideo(true)
-                    .setEffects(androidx.media3.transformer.Effects(select + procs + stereoUpmix(), emptyList()))
+                    // (more than two channels folded down first: the effects and Media3's mix take mono and stereo only)
+                    .setEffects(androidx.media3.transformer.Effects(select + stereoDownmix() + procs + stereoUpmix(), emptyList()))
                     .apply { if (speed != null) setSpeed(speed) }
                     .build()
             )
@@ -1288,6 +1303,11 @@ class ProgramPlayback(private val context: Context) {
     /** The look the main player itself applies. */
     val playerLook: Look get() = if (lookOnScreen) Look.NONE else look
     var master: Float = 1f
+    /**
+     * The normalization's raise past the mix's peaks (dB), with its limiter: the continuous mix's alone – the old path
+     * plays [master] (the raise that keeps the peaks under the ceiling), so it never clips.
+     */
+    var masterBoostDb: Float = 0f
     /** The clips' grades (the color mode). */
     var grades: Map<Long, ClipGrade> = emptyMap()
     private var shownGrades: Map<Long, ClipGrade>? = null
@@ -1328,7 +1348,7 @@ class ProgramPlayback(private val context: Context) {
 
     /** Key for what affects playback (clips, positions, sources, properties) – not in/out in the source. */
     private fun keyOf(s: Snapshot, uriOf: (Long) -> Uri?): String =
-        PlaybackKey.timeline(s, "" + playerLook + master + hdrCodecFailed + LiveGrades.structureKey(grades)) { id -> uriOf(id)?.let { Proxies.videoUri(it) } }
+        PlaybackKey.timeline(s, "" + playerLook + master + "/" + masterBoostDb + hdrCodecFailed + LiveGrades.structureKey(grades)) { id -> uriOf(id)?.let { Proxies.videoUri(it) } }
 
     /** The pre-render chunks at the latest build (for the render bar and the rendering). */
     @Volatile var renderChunks: List<RenderCache.Chunk> = emptyList()
@@ -1360,7 +1380,7 @@ class ProgramPlayback(private val context: Context) {
         val chunks = plans.chunks
         renderChunks = chunks
         // (F68, test builds: the preview's continuous mix when its order is ready, the old path – and why – until then)
-        val mix = mixPreview.update(s, uriOf, mixToken(), master)
+        val mix = mixPreview.update(s, uriOf, mixToken(), master, masterBoostDb)
         edges = CutSeek.edgesOf(s, chunks, audio = mix?.uri == null)
         cuts = plans.cuts
         val key = "#mix" + (mix?.uri ?: mixPreview.state) + "#render" + plans.usedFiles + keyOf(s, uriOf) + "#hdr" + hdrMode + "#cache" + cacheUsage + "#preview" + VideoPipeline.previewShort + "/" + VideoPipeline.renderFull + "#dc" + DecodeCalibration.stamp + "#snap" + FrameSnap.revision + "#holds" + FrameHolds.revision + "#hv" + HoldVideos.revision + "#rev" + Reversals.revision + "#ar" + AudioRenders.revision + "#as" + AudioStreams.revision +
@@ -1777,6 +1797,8 @@ object Exporter {
         settings: ExportSettings = ExportSettings(),
         /** What the project had beside its timeline when the export was ordered (see CompositionBuilder.buildFull). */
         side: ProjectSide = ProjectSide.frozen(),
+        /** The normalization's raise past the peaks, with the mix's limiter (the continuous mix only; see Playback.masterBoostDb). */
+        boostDb: Float = 0f,
         onProgress: (Int) -> Unit,
     ): Result<Uri> {
         lastResult = null
@@ -1789,7 +1811,7 @@ object Exporter {
         FilmGl.profile = filmProf; FilmGl.profileEvery = 15
         val t0 = System.nanoTime()
         try {
-            return exportWith(context, s, uriOf, name, look, master, grades, fx, settings, side, onProgress)
+            return exportWith(context, s, uriOf, name, look, master, grades, fx, settings, side, onProgress, boostDb)
         } finally {
             if (FilmGl.profile === filmProf) { FilmGl.profile = before; FilmGl.profileEvery = beforeEvery }
             fx.free(fx.takeAll())
@@ -1807,6 +1829,7 @@ object Exporter {
     private suspend fun exportWith(
         context: Context, s: Snapshot, uriOf: (Long) -> Uri?, name: String, look: Look, master: Float,
         grades: Map<Long, ClipGrade>, fx: FxRegistry, settings: ExportSettings, side: ProjectSide, onProgress: (Int) -> Unit,
+        boostDb: Float = 0f,
     ): Result<Uri> {
         // the blank image (a black base under titles and captions without a picture, see CompositionBuilder.blankBase)
         BlankFrame.init(context)
@@ -1828,6 +1851,7 @@ object Exporter {
                 context, s, uriOf, master, s.sequence?.sampleRate?.takeIf { it > 0 } ?: 48000, note = { se.gendut.klipp.CrashReport.note(it) },
                 // (the dialog says it: the sound is mixed first, how far)
                 progress = { ExportJobs.mixing(Math.round(it * 100)) },
+                boostDb = boostDb,
             )
         } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Throwable) { return Result.failure(e) }
         try {
@@ -2025,12 +2049,26 @@ object Exporter {
     }
 
     /** [file] → the new document [uri] in the chosen folder; a half file is removed (as from Movies). */
+    /** Throws unless the file at [uri] is [length] bytes (where the provider tells) and opens with its tracks. */
+    private fun verifyCopy(context: Context, uri: Uri, length: Long) {
+        val got = runCatching { context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } }.getOrNull() ?: -1L
+        check(got < 0 || got == length) { Str.t(R.string.playback_copy_not_whole, got, length) }
+        val tracks = runCatching {
+            val ex = android.media.MediaExtractor()
+            try { ex.setDataSource(context, uri, null); ex.trackCount } finally { ex.release() }
+        }.getOrDefault(0)
+        check(tracks > 0) { Str.t(R.string.playback_copy_unreadable) }
+    }
+
     private fun saveToFolder(context: Context, uri: Uri, file: File, cancelled: () -> Boolean): Uri {
         val resolver = context.contentResolver
         // recorded before a byte is written: if the process dies in the copy, the next start removes the half file
         ExportGuard.writing(context, uri)
         try {
-            (resolver.openOutputStream(uri, "w") ?: error(Str.t(R.string.playback_write_file_failed))).use { o -> file.inputStream().use { copyFile(it, o, file.length(), cancelled) } }
+            (resolver.openOutputStream(uri, "wt") ?: error(Str.t(R.string.playback_write_file_failed))).use { o -> file.inputStream().use { copyFile(it, o, file.length(), cancelled) } }
+            // the copy checked where it lies before it counts (a cloud folder or an SD card can take a stream and keep less
+            // of it): its length, and that it opens as a video with its tracks (the alpha.14 review's F05)
+            verifyCopy(context, uri, file.length())
             ExportLatch.atPublished()
             ExportGuard.published(context)
         } catch (e: Exception) {

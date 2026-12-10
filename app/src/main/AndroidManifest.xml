@@ -50,5 +50,10 @@
             android:name=".engine.ExportService"
             android:exported="false"
             android:foregroundServiceType="mediaProcessing|dataSync" />
+        <!-- Klipp Lab: QuickTime files Android can't open because of empty metadata fields (Blackmagic Camera), served without them -->
+        <provider
+            android:name="se.gendut.klipp.QtFixProvider"
+            android:authorities="${applicationId}.qtfix"
+            android:exported="false" />
     </application>
 </manifest>

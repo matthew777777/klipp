@@ -77,6 +77,9 @@
     <string name="settings_group_developer">Developer</string>
     <string name="settings_group_help">Help</string>
     <string name="settings_cat_help">Gestures and tips</string>
+    <string name="settings17u_guide">Klipp Lab guide</string>
+    <string name="settings17u_guide_hint">What to do with each kind of file - normal, HDR, log and RAW video - step by step, with pictures: editing, grading, film, export and common problems.</string>
+    <string name="settings17u_guide_open">Open the guide</string>
     <string name="settings_help_gestures">Gestures</string>
     <string name="settings_help_show_tips">Show the tips again</string>
     <string name="settings_help_tips_back">The tips show again in the editor, one at a time.</string>
@@ -231,6 +234,7 @@
     <string name="projectsscreen_hide_advanced">Hide advanced</string>
     <string name="projectsscreen_advanced_hint">More formats, frame rate, sound and export defaults</string>
     <string name="projectsscreen_frame_rate">Frame rate</string>
+    <string name="projectsscreen_fps_hint_project">the project\'s own rate</string>
     <string name="projectsscreen_fps_hint_film">film</string>
     <string name="projectsscreen_fps_hint_pal">PAL (Europe)</string>
     <string name="projectsscreen_fps_hint_ntsc">NTSC (USA, Japan)</string>
@@ -309,6 +313,9 @@
     <string name="realmode_mix_continuous">sound: continuous</string>
     <string name="realmode_mix_old_path">sound: old path</string>
     <string name="realmode_mix_failed">sound: failed</string>
+    <string name="realmode_mix_failed_banner">No sound in the preview: its mix couldn\'t be prepared</string>
+    <string name="realmode_mix_retry">Try again</string>
+    <string name="realmode_mix_details">Details</string>
     <plurals name="projectsscreen_proxy_progress">
         <item quantity="one">In progress: %1$d file.</item>
         <item quantity="other">In progress: %1$d files.</item>
@@ -352,6 +359,7 @@
     <string name="exportservice_title">Exporting video</string>
     <string name="settings_storage_summary">Klipp Lab uses %1$.1f GB · %2$.1f GB free on the phone</string>
     <string name="settings_storage_parts">Proxies %1$.1f · node cache %2$.1f · renders %3$.1f · freeze frames and reversed clips %4$.1f GB</string>
+    <string name="settings_storage_kept">Your projects and their media, voice-overs, speech, LUTs and fonts %1$.1f GB – never cleared</string>
     <string name="settings_storage_low">Little space left: proxies and renders may stop</string>
     <plurals name="medialibrary_missing">
         <item quantity="one">%d file is missing</item>
@@ -476,7 +484,7 @@
     <string name="exportui_date_export">Export time</string>
     <string name="settings_storage_warn">Warn when Klipp uses more than</string>
     <string name="settings_storage_warn_hint">Checked when a project is opened</string>
-    <string name="storage_warning">Klipp is using %1$.1f GB, over your %2$d GB (proxies %3$.1f · cache %4$.1f · renders %5$.1f · other %6$.1f GB). Settings → Playback to clear.</string>
+    <string name="storage_warning">Klipp uses %1$.1f GB, more than your %2$d GB (proxies %3$.1f · cache %4$.1f · renders %5$.1f · other %6$.1f · your projects and media %7$.1f GB). Settings → Playback to clear what is made again.</string>
     <string name="videopicker_sort_newest">Newest</string>
     <string name="videopicker_sort_oldest">Oldest</string>
     <string name="videopicker_sort_name">Name</string>
@@ -502,4 +510,14 @@
     <string name="exportui_hdr_format_dv">Dolby Vision 8.4</string>
     <string name="exportui_note_dv">Dolby Vision profile 8.4: the same HLG picture, encoded by the phone\'s Dolby Vision encoder, which makes the dynamic metadata from the exported frames – so cut and graded clips get metadata that matches what is in the file. Plays as HLG where there is no Dolby Vision.</string>
     <string name="exportplan_dv_none">This phone has no Dolby Vision encoder – exporting HEVC.</string>
+    <string name="playback_copy_not_whole">The saved file isn\'t whole (%1$d of %2$d bytes) – it was removed</string>
+    <string name="playback_copy_unreadable">The saved file can\'t be read as a video – it was removed</string>
+    <string name="scope_float_desc">Scope: drag to move, drag its corner to size it, double tap to put it back</string>
+    <string name="scope_act_back">Put the scope back over the picture</string>
+    <string name="scope_act_larger">Larger</string>
+    <string name="scope_act_smaller">Smaller</string>
+    <string name="scope_act_up">Move up</string>
+    <string name="scope_act_down">Move down</string>
+    <string name="scope_act_left">Move left</string>
+    <string name="scope_act_right">Move right</string>
 </resources>

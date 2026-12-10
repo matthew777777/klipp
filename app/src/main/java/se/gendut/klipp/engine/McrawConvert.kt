@@ -89,8 +89,19 @@ object McrawConvert {
         }
     }
 
-    /** [camWb]: the white balance the develop was made with, as gains on the camera's channels over as shot. */
-    class Result(val uri: Uri?, val summary: String, val log: String, val camWb: FloatArray? = null)
+    /**
+     * [camWb] (Klipp Lab): the white balance the develop was made with, as gains on the camera's channels over as shot.
+     * [unreadable]: the failure lies in the file itself (not a RAW video Klipp reads, it can't be opened, too many frames
+     * can't be read) – developing it again gives the same; a placeholder for it is taken out of the project.
+     */
+    class Result(val uri: Uri?, val summary: String, val log: String, val camWb: FloatArray? = null, val unreadable: Boolean = false)
+
+    /** Not room on the phone for the develop ([need] bytes with a reserve, [free] free) – said before it starts. */
+    class NoRoom(val need: Long, val free: Long) : Exception(
+        se.gendut.klipp.Str.t(se.gendut.klipp.R.string.mcraw_no_room, need / 1e9, free / 1e9))
+
+    /** A failure that lies in the file itself (see [Result.unreadable]). */
+    private class Unreadable(message: String) : Exception(message)
 
     /**
      * [draft]: half size, each 2×2 CFA block one pixel (no demosaic) – a quick develop for playback; the full one is
@@ -121,12 +132,12 @@ object McrawConvert {
         val log = StringBuilder()
         // (the sound thread writes here too)
         fun line(s: String) { synchronized(log) { log.append(s).append('\n') } }
-        val lib = RawLib.of(ctx, src) ?: return Result(null, "Not a RAW video Klipp develops (MCRAW, RRAW or a DNG folder)", "")
+        val lib = RawLib.of(ctx, src) ?: return Result(null, "Not a RAW video Klipp develops (MCRAW, RRAW or a DNG folder)", "", unreadable = true)
         if (!lib.available) return Result(null, "RAW library not loaded", "")
         val name = runCatching {
             ctx.contentResolver.query(src, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
         }.getOrNull() ?: "mcraw"
-        val source = lib.openSource(ctx, src) ?: return Result(null, "Could not open it as RAW video (MCRAW, RRAW or a DNG folder)", "")
+        val source = lib.openSource(ctx, src) ?: return Result(null, "Could not open it as RAW video (MCRAW, RRAW or a DNG folder)", "", unreadable = true)
         val h = source.h
         var outUri: Uri? = null
         try {
@@ -164,6 +175,12 @@ object McrawConvert {
             val top = ((EncoderCaps.maxMbps(MediaFormat.MIMETYPE_VIDEO_HEVC) ?: 160.0) * 1e6).toLong()
             val bitrate = (if (high) maxOf(standard, minOf((standard * 1.6).toLong(), top)) else standard).toInt()
             line("bitrate: ${bitrate / 1_000_000} Mb/s")
+            // room for the develop before it starts (F09: a long 4K take needs gigabytes – the encoder ran until the disk
+            // was full): its size from the rate and length, a tenth more and a reserve, or said
+            val roomNeed = Math.round(bitrate / 8.0 * (n / fps.coerceAtLeast(1.0)) * 1.1) + (200L shl 20)
+            // (Klipp Lab: a develop written through MediaStore has no file yet - the shared storage's room)
+            val roomFree = (outFile?.parentFile ?: android.os.Environment.getExternalStorageDirectory())?.usableSpace ?: Long.MAX_VALUE
+            if (roomFree < roomNeed) throw NoRoom(roomNeed, roomFree)
 
             val tAuto = System.nanoTime()
             val eiSet = (ei ?: se.gendut.klipp.McrawFolder.ei(ctx)).takeIf { it > 0 }
@@ -207,7 +224,8 @@ object McrawConvert {
             val soundThread = Thread {
                 runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND) }
                 val ts = System.nanoTime()
-                sound = runCatching { encodeAudio(lib, h, info.optInt("audioRate"), info.optInt("audioChannels"), t0ns) { soundFormat.complete(it) } }
+                sound = runCatching { encodeAudio(lib, h, info.optInt("audioRate"), info.optInt("audioChannels"), t0ns,
+                    (frames.getLong(n - 1) - t0ns) / 1e9 + 1 / fps, ::line) { soundFormat.complete(it) } }
                     .onFailure { line("sound: failed – $it") }.getOrNull()
                 soundFormat.complete(null)
                 soundMs = (System.nanoTime() - ts) / 1_000_000
@@ -388,7 +406,7 @@ object McrawConvert {
             // frames that couldn't be read are left out (the frame before holds there – the clip's length stays): a few
             // are said; many, or all, are no develop (F115: any number went in as a good develop). Checked once the
             // encoder and the muxer are closed – the part file goes with the failure
-            if (failed > 0 && (encoded == 0 || failed * 10 > n)) error("$failed of $n frames couldn't be read")
+            if (failed > 0 && (encoded == 0 || failed * 10 > n)) throw Unreadable("$failed of $n frames couldn't be read")
             if (part != null) { if (!part.renameTo(outFile!!)) error("could not write ${outFile.name}") }
             else ctx.contentResolver.update(outUri!!, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null)
             progress(1f)
@@ -403,7 +421,8 @@ object McrawConvert {
             appendLog(ctx, "Conversion failed: ${e.message}", log)
             if (outFile != null) runCatching { java.io.File(outFile.path + ".part").delete() }
             else outUri?.let { runCatching { ctx.contentResolver.delete(it, null, null) } }
-            return Result(null, "Conversion failed: ${e.message}", log.toString())
+            // (a container whose details don't parse is the file's too; an encoder or a write that failed is not)
+            return Result(null, "Conversion failed: ${e.message}", log.toString(), unreadable = e is Unreadable || e is org.json.JSONException)
         } finally {
             source.close()
         }
@@ -439,11 +458,22 @@ object McrawConvert {
      * first frame is left out; when the clocks don't match (more than 2 s apart) it starts with the picture. Null when
      * the file has none.
      */
-    private fun encodeAudio(lib: RawLib, h: Long, rate: Int, channels: Int, t0ns: Long, onFormat: (MediaFormat) -> Unit = {}): Sound? {
+    private fun encodeAudio(lib: RawLib, h: Long, rate: Int, channels: Int, t0ns: Long, videoSec: Double = 0.0,
+                            log: (String) -> Unit = {}, onFormat: (MediaFormat) -> Unit = {}): Sound? {
         if (rate <= 0 || channels <= 0) return null
         val (pcm, startNs) = lib.audio(h) ?: return null
         var offsetUs = (startNs - t0ns) / 1000
         if (kotlin.math.abs(offsetUs) > 2_000_000) offsetUs = 0
+        // Klipp Lab: sound timed to start late but as long as the picture (Rawr's .rraw: 588 ms late, then on past the
+        // last frame) - its first sample's time is on another clock, not a late start: it is lined up by its end with the
+        // picture's, as a recording that starts and stops with the picture does
+        val soundSec = pcm.size / channels / rate.toDouble()
+        val endsPast = offsetUs / 1e6 + soundSec - videoSec
+        log("sound: ${"%.3f".format(soundSec)} s, timed ${offsetUs / 1000} ms after the first frame (picture ${"%.3f".format(videoSec)} s)")
+        if (videoSec > 0 && offsetUs > 100_000 && endsPast > 0.1) {
+            offsetUs = ((videoSec - soundSec) * 1e6).toLong()
+            log("sound: it would run ${(endsPast * 1000).toInt()} ms past the picture - lined up by its end instead (${offsetUs / 1000} ms)")
+        }
         var first = 0 // first sample frame to use
         if (offsetUs < 0) { first = (-offsetUs * rate / 1_000_000).toInt(); offsetUs = 0 }
         val frames = pcm.size / channels
@@ -679,8 +709,20 @@ object McrawConvert {
             val cfgs = arrayOfNulls<EGLConfig>(1); val num = IntArray(1)
             check(EGL14.eglChooseConfig(display, attrs, 0, cfgs, 0, 1, num, 0) && num[0] > 0) { "no $bits-bit EGL config" }
             context = EGL14.eglCreateContext(display, cfgs[0], EGL14.EGL_NO_CONTEXT, intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE), 0)
-            eglSurface = EGL14.eglCreateWindowSurface(display, cfgs[0], surface, intArrayOf(EGL14.EGL_NONE), 0)
-            check(EGL14.eglMakeCurrent(display, eglSurface, eglSurface, context)) { "eglMakeCurrent failed" }
+            // Klipp Lab: a window surface can fail for a moment (the view's surface still held by the last player that
+            // drew on it); unchecked, the context went current with no surface and every frame drew nothing (GL error
+            // 0x506, a black player at full speed) - tried again for up to 2 s, then an error that says so
+            var es = EGL14.EGL_NO_SURFACE; var err = 0
+            for (i in 0 until 20) {
+                es = EGL14.eglCreateWindowSurface(display, cfgs[0], surface, intArrayOf(EGL14.EGL_NONE), 0)
+                if (es != EGL14.EGL_NO_SURFACE) break
+                err = EGL14.eglGetError()
+                if (!surface.isValid) break
+                Thread.sleep(100)
+            }
+            check(es != EGL14.EGL_NO_SURFACE) { "no EGL window surface (error 0x${Integer.toHexString(err)}, surface valid ${surface.isValid})" }
+            eglSurface = es
+            check(EGL14.eglMakeCurrent(display, eglSurface, eglSurface, context)) { "eglMakeCurrent failed (0x${Integer.toHexString(EGL14.eglGetError())})" }
         }
 
         /** [tf]: the output curve ([OpenDrt.Input.oetf]); S-Log3 (8) is computed in the shader, any other from a table. */

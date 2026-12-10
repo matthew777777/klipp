@@ -36,9 +36,83 @@ import kotlinx.coroutines.withContext
 object ClipSpecs17u {
     class Section(val title: String, val rows: List<Pair<String, String>>)
 
+    /**
+     * Klipp Lab: a RAW video's details (MCRAW, RRAW, a DNG folder, CRAW) from its own metadata - Android reads none of
+     * them. Null when [uri] is no RAW video Klipp develops. Blocking.
+     */
+    fun raw(c: Context, uri: Uri): List<Section>? {
+        val kind = runCatching { se.gendut.klipp.engine.RawKind.of(c, uri) }.getOrNull() ?: return null
+        val lib = se.gendut.klipp.engine.RawLib.of(c, uri) ?: return null
+        if (!lib.available) return null
+        val src = runCatching { lib.openSource(c, uri) }.getOrNull() ?: return null
+        return try {
+            val info = org.json.JSONObject(lib.info(src.h))
+            val ct = info.optJSONObject("container") ?: org.json.JSONObject()
+            val ff = info.optJSONObject("firstFrame") ?: org.json.JSONObject()
+            val frames = info.optJSONArray("frames")
+            val n = frames?.length() ?: 0
+            val span = if (n > 1) (frames!!.getLong(n - 1) - frames.getLong(0)) / 1e9 else 0.0
+            val fps = if (n > 1 && span > 0) (n - 1) / span else 0.0
+            val name = runCatching { se.gendut.klipp.engine.RawKind.displayName(c, uri) }.getOrNull() ?: uri.lastPathSegment.orEmpty()
+            val size = runCatching { c.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize } }.getOrNull() ?: 0L
+            val out = ArrayList<Section>()
+            out += Section("File", listOfNotNull(
+                "Name" to name,
+                "Kind" to when (kind) {
+                    se.gendut.klipp.engine.RawKind.MCRAW -> "MotionCam RAW (.mcraw)"
+                    se.gendut.klipp.engine.RawKind.RRAW -> "Rawr RAW (.rraw)"
+                    se.gendut.klipp.engine.RawKind.DNG -> "DNG sequence"
+                    se.gendut.klipp.engine.RawKind.CRAW -> "Cinematic RAW Studio (.CRAW)"
+                },
+                if (size > 0) "Size" to mb(size) else null,
+                if (span > 0) "Duration" to "%.2f s".format(span + if (fps > 0) 1 / fps else 0.0) else null,
+                if (size > 0 && span > 0) "Data rate" to mbps((size * 8 / span).toLong()) else null,
+            ))
+            val w = ff.optInt("width"); val h = ff.optInt("height")
+            val white = ct.optDouble("whiteLevel", Double.NaN)
+            val black = ct.optJSONArray("blackLevel")?.let { a -> (0 until a.length()).joinToString(" / ") { "%.0f".format(a.optDouble(it)) } }
+            val bits = if (white.isNaN() || white <= 0) null else kotlin.math.ceil(kotlin.math.ln(white + 1) / kotlin.math.ln(2.0)).toInt()
+            out += Section("Video", listOfNotNull(
+                if (w > 0 && h > 0) "Size" to "$w × $h (sensor)" else null,
+                if (fps > 0) "Frame rate" to "%.2f fps".format(fps) else null,
+                if (n > 0) "Frames" to "$n" else null,
+                bits?.let { "Bit depth" to "$it-bit (white level %.0f)".format(white) },
+                black?.let { "Black level" to it },
+                ct.optString("sensorArrangment").takeIf { it.isNotEmpty() }?.let { "Colour filter" to it.uppercase() },
+                ff.optJSONArray("asShotNeutral")?.let { a -> "As-shot neutral" to (0 until a.length()).joinToString(" / ") { "%.3f".format(a.optDouble(it)) } },
+                ff.optDouble("iso", Double.NaN).takeIf { !it.isNaN() }?.let { "ISO" to "%.0f".format(it) },
+                ff.optDouble("exposureTime", Double.NaN).takeIf { !it.isNaN() && it > 0 }?.let { "Shutter" to "1/%.0f s".format(1e9 / it) },
+                (ct.optInt("sensorOrientation", -1).takeIf { it >= 0 })?.let { "Sensor orientation" to "$it°" },
+            ))
+            info.optJSONObject("dng")?.let { d ->
+                out += Section("DNG folder", listOfNotNull(
+                    "Frames missing" to "${d.optInt("missing")} (repeated in the develop)",
+                    d.optDouble("frameRate", Double.NaN).takeIf { !it.isNaN() }?.let { "Frame rate tagged" to "%.2f fps".format(it) },
+                ))
+            }
+            val aRate = info.optInt("audioRate"); val aCh = info.optInt("audioChannels")
+            out += Section("Audio", if (aRate > 0 && aCh > 0) listOf("Codec" to "PCM 16-bit", "Channels" to (if (aCh == 1) "1 (mono)" else if (aCh == 2) "2 (stereo)" else "$aCh"),
+                "Sample rate" to "%.1f kHz".format(aRate / 1000.0)) else listOf("Sound" to "None in the file"))
+            // whatever else the file says in a word or a number (camera, lens, app…)
+            val known = setOf("width", "height", "asShotNeutral", "iso", "exposureTime", "orientation", "blackLevel", "whiteLevel",
+                "sensorArrangment", "dynamicBlackLevel", "dynamicWhiteLevel", "lensShadingMapWidth", "lensShadingMapHeight", "timestamp",
+                "sensorOrientation", "cameraSessionId", "metadataSchemaVersion")
+            val more = (ct.keys().asSequence().map { it to ct.opt(it) } + ff.keys().asSequence().map { it to ff.opt(it) })
+                .filter { (k, v) -> k !in known && (v is String || v is Number || v is Boolean) && v.toString().isNotBlank() && v.toString().length <= 60 }
+                .distinctBy { it.first }.take(16).map { (k, v) ->
+                    k to (if (v is Double && v != kotlin.math.floor(v)) "%.4f".format(v).trimEnd('0').trimEnd('.') else v.toString()) }.toList()
+            if (more.isNotEmpty()) out += Section("More from the file", more)
+            out
+        } catch (e: Exception) {
+            CrashReport.note("RAW details of $uri: ${e.message}"); null
+        } finally { runCatching { src.close() } }
+    }
+
     /** Blocking - on a background thread. */
-    fun of(c: Context, uri: Uri): List<Section> {
+    fun of(c: Context, uri0: Uri): List<Section> {
         val out = ArrayList<Section>()
+        // a file Android can't open as it is (Blackmagic Camera's empty metadata fields): read through QtFixProvider
+        val uri = QtFix17u.wrap(c, uri0)
         val name = runCatching { se.gendut.klipp.engine.RawKind.displayName(c, uri) }.getOrNull() ?: uri.lastPathSegment.orEmpty()
         val size = runCatching {
             c.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.SIZE), null, null, null)?.use { if (it.moveToFirst()) it.getLong(0) else 0L }
@@ -59,7 +133,8 @@ object ClipSpecs17u {
             if (size > 0) "Size" to mb(size) else null,
             durS?.let { "Duration" to "%.2f s".format(it) },
             md[MediaMetadataRetriever.METADATA_KEY_BITRATE]?.toLongOrNull()?.let { "Overall bit rate" to mbps(it) },
-            md[MediaMetadataRetriever.METADATA_KEY_DATE]?.let { "Recorded" to date(it) },
+            // (QuickTime's zero date, 1904-01-01, is no date: the file left it unset)
+            md[MediaMetadataRetriever.METADATA_KEY_DATE]?.takeIf { !it.startsWith("1904") && !it.startsWith("1970") }?.let { "Recorded" to date(it) },
             md[MediaMetadataRetriever.METADATA_KEY_LOCATION]?.let { "Location" to it },
         ))
         val boxes = runCatching {
@@ -88,13 +163,23 @@ object ClipSpecs17u {
             for (f in fs.sortedBy { if (mimeOf(it).startsWith("video/")) 0 else 1 }) {
                 val mime = mimeOf(f)
                 if (f === base) continue
-                if (mime.startsWith("video/")) out += Section("Video", video(f, mime, tags, md, durS, base))
+                if (mime.startsWith("video/")) out += Section("Video", video(f, mime, tags, md, durS, base).let { rows ->
+                    // Klipp Lab: HDR10's mastering and light levels from the file itself when Android's extractor gave none
+                    if (rows.any { it.first == "MaxCLL" || it.first == "Mastering display" } || tags?.hdr == null) rows
+                    else rows + (HdrMeta17u.read(c, uri)?.let { h -> listOfNotNull(
+                        h.maxNits?.let { "Mastering display" to "%.4f – %.0f nits".format(h.minNits ?: 0.0, it) },
+                        h.gamut?.let { "Mastering primaries" to it },
+                        h.maxCll?.let { "MaxCLL" to "$it nits" },
+                        h.maxFall?.let { "MaxFALL" to "$it nits" },
+                    ) } ?: emptyList())
+                })
                 else if (mime.startsWith("audio/")) out += Section("Audio", audio(f, mime))
             }
         } catch (_: Exception) {
         } finally { runCatching { ex.release() } }
         val log = tags?.log
-        if (log != null || tags?.insta == true || tags?.xiaomiLog == true) out += Section("Log", listOfNotNull(
+        if (log != null || tags?.insta == true || tags?.xiaomiLog == true || tags?.motionCamPair != null) out += Section("Log", listOfNotNull(
+            tags?.motionCamPair?.let { "MotionCam" to "Names $it - not a curve and gamut pair Klipp reads. Pick the curve in the clip's EI chip (Shot in); for the next export, MotionCam's own pairs (e.g. S-Log3 / S-Gamut3.Cine) are found by themselves" },
             log?.let { "Curve / gamut" to it.label },
             if (tags?.insta == true && log == null) "Insta360" to "I-Log (the file names no curve)" else null,
             if (tags?.xiaomiLog == true && log == null) "Xiaomi Log" to "The file doesn't name its curve - Klipp reads it as " +
@@ -150,6 +235,7 @@ object ClipSpecs17u {
             MediaFormat.COLOR_STANDARD_BT601_PAL, MediaFormat.COLOR_STANDARD_BT601_NTSC -> "BT.601"; else -> "$it" }) }
         f.int(MediaFormat.KEY_COLOR_TRANSFER)?.let { r += "Transfer" to (when (it) { MediaFormat.COLOR_TRANSFER_SDR_VIDEO -> "SDR (BT.709)"; MediaFormat.COLOR_TRANSFER_HLG -> "HLG"
             MediaFormat.COLOR_TRANSFER_ST2084 -> "PQ (ST 2084)"; MediaFormat.COLOR_TRANSFER_LINEAR -> "Linear"
+            0 -> if (tags?.xiaomiLog == true) "Xiaomi Log (not marked in the file)" else "Not marked in the file"
             else -> if (tags?.xiaomiLog == true) "Xiaomi Log (non-standard value $it)" else "Non-standard value $it" }) }
         f.int(MediaFormat.KEY_COLOR_RANGE)?.let { r += "Range" to (if (it == MediaFormat.COLOR_RANGE_FULL) "Full" else "Limited") }
         val hdr = buildList {
@@ -193,7 +279,9 @@ object ClipSpecs17u {
 @Composable
 fun ClipSpecsDialog17u(uri: Uri, onClose: () -> Unit) {
     val ctx = LocalContext.current
-    val specs by produceState<List<ClipSpecs17u.Section>?>(null, uri) { value = withContext(Dispatchers.IO) { ClipSpecs17u.of(ctx, uri) } }
+    val specs by produceState<List<ClipSpecs17u.Section>?>(null, uri) {
+        value = withContext(Dispatchers.IO) { ClipSpecs17u.raw(ctx, uri) ?: ClipSpecs17u.of(ctx, uri) }
+    }
     AlertDialog(
         onDismissRequest = onClose,
         containerColor = K.SurfaceHigh,

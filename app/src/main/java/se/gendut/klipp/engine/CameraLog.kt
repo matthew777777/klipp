@@ -86,6 +86,19 @@ object CameraLog {
         return MOTIONCAM.entries.firstOrNull { "_" + it.key in n }?.value
     }
 
+    /**
+     * Klipp Lab: the curve and gamut a MotionCam export names after its lens ("…_VIDEO_24mm_BT.709_DAVINCI-WG.mov") when
+     * they are not one of the pairs Klipp reads ([motionCam]) - e.g. a curve exported with another curve's gamut. Null for
+     * a known pair, or a file that isn't a MotionCam export or names none.
+     */
+    fun motionCamUnknown(name: String, meta: Map<String, String>): String? {
+        if (meta.none { it.key.lowercase().endsWith("make") && it.value.trim().equals("MotionCam", ignoreCase = true) }) return null
+        val n = name.uppercase().substringBeforeLast('.')
+        if (MOTIONCAM.keys.any { "_$it" in n }) return null
+        val pair = Regex("""_VIDEO_\d+MM_(.+)$""").find(n)?.groupValues?.get(1)?.takeIf { '_' in it } ?: return null
+        return pair.substringBeforeLast('_').replace('_', ' ') + " / " + pair.substringAfterLast('_')
+    }
+
     private val MOTIONCAM = mapOf(
         "SONY S-LOG3_S-GAMUT3C" to OpenDrt.Input.SLOG3,
         "APPLE LOG_APPLE-LOG2" to OpenDrt.Input.APPLE2,

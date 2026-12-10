@@ -77,6 +77,9 @@
     <string name="settings_group_developer">Utvecklare</string>
     <string name="settings_group_help">Hjälp</string>
     <string name="settings_cat_help">Gester och tips</string>
+    <string name="settings17u_guide">Klipp Lab-guide</string>
+    <string name="settings17u_guide_hint">Vad du gör med varje sorts fil - vanlig, HDR-, log- och RAW-video - steg för steg, med bilder: redigering, gradering, film, export och vanliga problem.</string>
+    <string name="settings17u_guide_open">Öppna guiden</string>
     <string name="settings_help_gestures">Gester</string>
     <string name="settings_help_show_tips">Visa tipsen igen</string>
     <string name="settings_help_tips_back">Tipsen visas igen i redigeraren, ett i taget.</string>
@@ -231,6 +234,7 @@
     <string name="projectsscreen_hide_advanced">Dölj avancerat</string>
     <string name="projectsscreen_advanced_hint">Fler format, bildfrekvens, ljud och exportstandard</string>
     <string name="projectsscreen_frame_rate">Bildfrekvens</string>
+    <string name="projectsscreen_fps_hint_project">projektets egen bildfrekvens</string>
     <string name="projectsscreen_fps_hint_film">film</string>
     <string name="projectsscreen_fps_hint_pal">PAL (Europa)</string>
     <string name="projectsscreen_fps_hint_ntsc">NTSC (USA, Japan)</string>
@@ -309,6 +313,9 @@
     <string name="realmode_mix_continuous">ljud: kontinuerligt</string>
     <string name="realmode_mix_old_path">ljud: gamla vägen</string>
     <string name="realmode_mix_failed">ljud: fel</string>
+    <string name="realmode_mix_failed_banner">Inget ljud i förhandsvisningen: mixen kunde inte förberedas</string>
+    <string name="realmode_mix_retry">Försök igen</string>
+    <string name="realmode_mix_details">Detaljer</string>
     <plurals name="projectsscreen_proxy_progress">
         <item quantity="one">Pågår: %1$d fil(er).</item>
         <item quantity="other">Pågår: %1$d fil(er).</item>
@@ -352,6 +359,7 @@
     <string name="exportservice_title">Exporterar video</string>
     <string name="settings_storage_summary">Klipp Lab använder %1$.1f GB · %2$.1f GB ledigt på telefonen</string>
     <string name="settings_storage_parts">Proxyer %1$.1f · nodcache %2$.1f · förrenderat %3$.1f · frysta bilder och bakvända klipp %4$.1f GB</string>
+    <string name="settings_storage_kept">Dina projekt och deras media, voice-over, tal, LUT:ar och typsnitt %1$.1f GB – rensas aldrig</string>
     <string name="settings_storage_low">Lite utrymme kvar: proxyer och förrendering kan stanna</string>
     <plurals name="medialibrary_missing">
         <item quantity="one">%d fil saknas</item>
@@ -476,7 +484,7 @@
     <string name="exportui_date_export">Exporttid</string>
     <string name="settings_storage_warn">Varna när Klipp använder mer än</string>
     <string name="settings_storage_warn_hint">Kontrolleras när ett projekt öppnas</string>
-    <string name="storage_warning">Klipp använder %1$.1f GB, mer än dina %2$d GB (proxyfiler %3$.1f · cache %4$.1f · renderingar %5$.1f · övrigt %6$.1f GB). Inställningar → Uppspelning för att rensa.</string>
+    <string name="storage_warning">Klipp använder %1$.1f GB, mer än dina %2$d GB (proxyfiler %3$.1f · cache %4$.1f · renderingar %5$.1f · övrigt %6$.1f · dina projekt och media %7$.1f GB). Inställningar → Uppspelning för att rensa det som görs om.</string>
     <string name="videopicker_sort_newest">Nyast</string>
     <string name="videopicker_sort_oldest">Äldst</string>
     <string name="videopicker_sort_name">Namn</string>
@@ -502,4 +510,14 @@
     <string name="exportui_hdr_format_dv">Dolby Vision 8.4</string>
     <string name="exportui_note_dv">Dolby Vision profil 8.4: samma HLG-bild, kodad av telefonens Dolby Vision-kodare, som gör den dynamiska metadatan från de exporterade bildrutorna – så klippta och graderade klipp får metadata som stämmer med det som finns i filen. Spelas som HLG där Dolby Vision saknas.</string>
     <string name="exportplan_dv_none">Telefonen har ingen Dolby Vision-kodare – exporterar HEVC.</string>
+    <string name="playback_copy_not_whole">Den sparade filen blev inte hel (%1$d av %2$d byte) – den togs bort</string>
+    <string name="playback_copy_unreadable">Den sparade filen går inte att läsa som video – den togs bort</string>
+    <string name="scope_float_desc">Scope: dra för att flytta, dra i hörnet för storleken, dubbeltryck för att lägga tillbaka</string>
+    <string name="scope_act_back">Lägg tillbaka scopet över bilden</string>
+    <string name="scope_act_larger">Större</string>
+    <string name="scope_act_smaller">Mindre</string>
+    <string name="scope_act_up">Flytta upp</string>
+    <string name="scope_act_down">Flytta ner</string>
+    <string name="scope_act_left">Flytta vänster</string>
+    <string name="scope_act_right">Flytta höger</string>
 </resources>
